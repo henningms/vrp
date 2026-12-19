@@ -8,6 +8,8 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+## [1.49.4] 2026-12-19
+
 ### Fixed
 
 * job `compatibility`: the rule now holds in a tour from an initial solution. Before, the solver did not know the
