@@ -25,6 +25,10 @@ are already published. So, I stick to it for now.
   check before, e.g. because relations lock the jobs to it, do not pass it anymore.
 * `limits.maxDuration`: the search no longer stretches a tour from an initial solution past its maximum duration when
   it moves the departure to an earlier time.
+* hard rules hold when features are combined, i.e. with shared reload resources (`resourceId`) or with a
+  `multi-objective` listed after the cost objective. Before, a combined feature cleared what other features had stored
+  for a tour, so a pickup-delivery job or a job moved between tours could make a later stop miss its time window, or
+  stretch a tour past `maxDistance` or `maxDuration`.
 
 ## [1.49.3] 2026-11-26
 
