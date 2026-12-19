@@ -1,6 +1,7 @@
 use crate::checker::CheckerContext;
 use crate::format::problem::{Matrix, PragmaticProblem, Problem};
 use crate::format::solution::{Solution, create_solution};
+use crate::helpers::to_core_solution;
 use std::sync::Arc;
 use vrp_core::construction::heuristics::InsertionContext;
 use vrp_core::models::Problem as CoreProblem;
@@ -57,17 +58,42 @@ pub fn solve_with_metaheuristic_and_iterations_without_check(
     solve(problem, matrices, generations, false)
 }
 
+/// Runs solver with default metaheuristic and default amount of generations starting from given solution.
+pub fn solve_with_init_solution(problem: Problem, matrices: Option<Vec<Matrix>>, init_solution: &Solution) -> Solution {
+    solve_from(problem, matrices, Some(init_solution), 200, true)
+}
+
 pub fn solve(problem: Problem, matrices: Option<Vec<Matrix>>, generations: usize, perform_check: bool) -> Solution {
+    solve_from(problem, matrices, None, generations, perform_check)
+}
+
+fn solve_from(
+    problem: Problem,
+    matrices: Option<Vec<Matrix>>,
+    init_solution: Option<&Solution>,
+    generations: usize,
+    perform_check: bool,
+) -> Solution {
     // NOTE: hardcode cpus to guarantee rosomaxa population algorithm is used
     const AVAILABLE_CPUS: usize = 4;
 
     get_core_solution(problem, matrices, perform_check, |problem: Arc<CoreProblem>| {
         let environment = create_test_environment(Some(AVAILABLE_CPUS));
+        let init_solutions = init_solution
+            .map(|solution| {
+                let solution = to_core_solution(solution, problem.clone(), environment.random.clone())
+                    .expect("cannot read init solution");
+
+                InsertionContext::new_from_solution(problem.clone(), (solution, None), environment.clone())
+            })
+            .into_iter()
+            .collect();
 
         VrpConfigBuilder::new(problem.clone())
             .set_environment(environment)
             .prebuild()
             .expect("cannot prebuild vrp configuration")
+            .with_init_solutions(init_solutions, None)
             .with_max_generations(Some(generations))
             .build()
             .map(|config| Solver::new(problem, config))

@@ -1436,3 +1436,25 @@ fn refuses_a_candidate_with_invalid_passengers() {
 
     assert!(result.is_err_and(|err| err.to_string().contains("invalid passengers")));
 }
+
+/// A saved tour must keep out a candidate with another compatibility value, also when the candidate is
+/// checked before anything is inserted into the tour.
+#[test]
+fn check_job_respects_compatibility_of_jobs_in_saved_tour() {
+    let vehicles = vec![VehicleType { capacity: Some(vec![10]), ..create_default_vehicle("my_vehicle") }];
+    let jobs = vec![create_delivery_job_with_compatibility("job1", (1., 0.), "food")];
+    let (problem, matrix) = build_problem_and_matrix(vehicles, jobs);
+    let solution_json =
+        build_solution_json("my_vehicle_1", "my_vehicle", (0., 0.), vec![("job1", "delivery", (1., 0.))], 1);
+    let ctx = FeasibilityContext::new(problem, vec![matrix], &solution_json, &[]).expect("cannot build context");
+    let check = |compatibility: &str| {
+        ctx.check_job(&create_delivery_job_with_compatibility("candidate", (1., 0.), compatibility))
+            .expect("check_job failed")
+    };
+
+    assert!(check("food").is_feasible);
+
+    let result = check("junk");
+    assert!(!result.is_feasible);
+    assert_eq!(result.vehicles[0].violations[0].code, "COMPATIBILITY_CONSTRAINT");
+}
