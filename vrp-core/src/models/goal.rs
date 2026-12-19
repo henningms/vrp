@@ -424,6 +424,11 @@ pub trait FeatureState: Send + Sync {
     /// This method should NOT modify the number of job activities in the tour.
     fn accept_route_state(&self, route_ctx: &mut RouteContext);
 
+    /// Accepts a solution which was created outside of the solver, e.g. an initial one, and might violate the rules
+    /// of the feature. Called once before the search, followed by `accept_solution_state`, and allows to move violating
+    /// jobs to unassigned. The default implementation keeps the solution as it is.
+    fn accept_initial_solution(&self, _solution_ctx: &mut SolutionContext) {}
+
     /// Accepts insertion solution context allowing to update job insertion data.
     /// This method called twice: before insertion of all jobs starts and when it ends.
     /// Please note that it is important to update only stale routes as this allows avoiding
@@ -505,6 +510,11 @@ impl GoalContext {
     /// Accepts route state.
     pub fn accept_route_state(&self, route_ctx: &mut RouteContext) {
         accept_route_state_with_states(&self.states, route_ctx)
+    }
+
+    /// Accepts a solution which was created outside of the solver.
+    pub fn accept_initial_solution(&self, solution_ctx: &mut SolutionContext) {
+        self.states.iter().for_each(|state| state.accept_initial_solution(solution_ctx));
     }
 
     /// Accepts solution state.

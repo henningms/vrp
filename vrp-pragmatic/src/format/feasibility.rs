@@ -204,7 +204,8 @@ impl FeasibilityContext {
 
         let solution = read_init_solution(BufReader::new(solution_json.as_bytes()), core_problem.clone(), random)?;
 
-        let insertion_ctx = InsertionContext::new_from_solution(core_problem.clone(), (solution, None), environment);
+        let insertion_ctx =
+            InsertionContext::new_from_fixed_solution(core_problem.clone(), (solution, None), environment);
 
         Ok(Self { problem: core_problem, insertion_ctx, api_problem, properties })
     }
@@ -224,7 +225,7 @@ impl FeasibilityContext {
         let mut vehicles = Vec::new();
 
         // Evaluate existing routes AND idle vehicles still available in the
-        // registry. `new_from_solution`/`restore` removes empty routes from
+        // registry. `new_from_fixed_solution`/`restore` removes empty routes from
         // `solution.routes`, but the corresponding actors remain available in
         // the registry. Chaining them in mirrors the core solver's route
         // selector (`construction::heuristics::selectors`) so a candidate can be

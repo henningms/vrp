@@ -120,6 +120,10 @@ impl FeatureState for CombinedFeatureState {
         accept_route_state_with_states(&self.states, route_ctx)
     }
 
+    fn accept_initial_solution(&self, solution_ctx: &mut SolutionContext) {
+        self.states.iter().for_each(|state| state.accept_initial_solution(solution_ctx));
+    }
+
     fn accept_solution_state(&self, ctx: &mut SolutionContext) {
         // NOTE should not use a version with fallback to avoid hiding changes for other states
         let _ = self.states.iter().try_for_each(|state| {

@@ -421,3 +421,56 @@ mod notify_failure {
         Ok(())
     }
 }
+
+mod state {
+    use super::super::*;
+    use crate::helpers::construction::heuristics::TestInsertionContextBuilder;
+    use crate::helpers::models::domain::TestGoalContextBuilder;
+    use crate::helpers::models::problem::*;
+    use crate::helpers::models::solution::{ActivityBuilder, RouteBuilder, RouteContextBuilder};
+    use crate::models::common::{TimeInterval, TimeWindow};
+    use crate::models::problem::{VehicleDetail, VehiclePlace};
+
+    #[test]
+    fn can_respect_duration_limit_when_receding_departure_of_route_without_state() {
+        let (transport, activity) = (TestTransportCost::new_shared(), TestActivityCost::new_shared());
+        let limit = 30.;
+        let fleet = FleetBuilder::default()
+            .add_driver(test_driver())
+            .add_vehicle(Vehicle {
+                details: vec![VehicleDetail {
+                    start: Some(VehiclePlace { location: 0, time: TimeInterval { earliest: Some(0.), latest: None } }),
+                    ..test_vehicle_detail()
+                }],
+                ..test_vehicle_with_id("v1")
+            })
+            .build();
+        let mut route = RouteBuilder::default()
+            .with_vehicle(&fleet, "v1")
+            .add_activity(ActivityBuilder::with_location_and_tw(10, TimeWindow::new(60., 100.)).build())
+            .build();
+        route.tour.get_mut(0).unwrap().schedule.departure = 50.;
+        let limit_feature = create_travel_limit_feature(
+            "travel_limit",
+            transport.clone(),
+            activity.clone(),
+            ViolationCode(2),
+            ViolationCode(3),
+            Arc::new(|_| None),
+            Arc::new(move |_| Some(limit)),
+        )
+        .unwrap();
+        let goal = TestGoalContextBuilder::with_transport_feature().add_feature(limit_feature).build();
+        let mut insertion_ctx = TestInsertionContextBuilder::default()
+            .with_goal(goal)
+            .with_routes(vec![RouteContextBuilder::default().with_route(route).build()])
+            .build();
+        insertion_ctx.restore();
+
+        let route_ctx = &mut insertion_ctx.solution.routes[0];
+        assert_eq!(route_ctx.state().get_total_duration().copied(), Some(20.));
+        recede_departure_time(route_ctx, activity.as_ref(), transport.as_ref());
+
+        assert_eq!(route_ctx.state().get_total_duration().copied(), Some(limit));
+    }
+}
