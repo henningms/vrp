@@ -4,6 +4,7 @@
 mod breaks;
 mod capacity;
 mod clustering;
+mod combined_features;
 mod compatibility;
 mod curb_side;
 mod duration_offsets;
