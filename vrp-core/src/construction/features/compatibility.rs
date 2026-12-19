@@ -15,7 +15,7 @@ custom_tour_state!(CurrentCompatibility typeof TourCompatibility);
 enum TourCompatibility {
     /// All jobs with a value have this one.
     Single(String),
-    /// Jobs have different values which is possible only when they are locked to the tour.
+    /// Jobs have different values which is possible only when they are locked or the solution is fixed.
     Mixed,
 }
 
@@ -24,7 +24,7 @@ pub fn create_compatibility_feature(name: &str, code: ViolationCode) -> Result<F
     FeatureBuilder::default()
         .with_name(name)
         .with_constraint(CompatibilityConstraint { code })
-        .with_state(CompatibilityState { code })
+        .with_state(CompatibilityState {})
         .build()
 }
 
@@ -55,9 +55,7 @@ impl FeatureConstraint for CompatibilityConstraint {
     }
 }
 
-struct CompatibilityState {
-    code: ViolationCode,
-}
+struct CompatibilityState {}
 
 impl FeatureState for CompatibilityState {
     fn accept_insertion(&self, solution_ctx: &mut SolutionContext, route_index: usize, job: &Job) {
@@ -86,7 +84,7 @@ impl FeatureState for CompatibilityState {
             let jobs = get_surplus_jobs(route_ctx, |job| locked.contains(job));
             jobs.into_iter().for_each(|job| {
                 route_ctx.route_mut().tour.remove(&job);
-                unassigned.insert(job, UnassignmentInfo::Simple(self.code));
+                unassigned.insert(job, UnassignmentInfo::Unknown);
             });
         });
     }
@@ -113,7 +111,8 @@ fn get_route_compatibility(route_ctx: &RouteContext) -> Option<TourCompatibility
 }
 
 /// Gets the jobs to remove from a tour with different values. The value of locked jobs stays, otherwise the one which
-/// most jobs have, and the first in lexicographical order when there are several. Locked jobs are never returned.
+/// most jobs have, and the first in lexicographical order when there are several. Locked jobs are never returned, also
+/// when they are locked to another tour: the search does not move them.
 fn get_surplus_jobs(route_ctx: &RouteContext, is_locked: impl Fn(&Job) -> bool) -> Vec<Job> {
     let jobs = route_ctx
         .route()

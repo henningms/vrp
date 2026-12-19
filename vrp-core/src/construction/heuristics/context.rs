@@ -46,8 +46,22 @@ impl InsertionContext {
         create_empty_insertion_context(problem, environment)
     }
 
-    /// Creates insertion context from existing solution.
+    /// Creates insertion context from existing solution to continue the search from it. Features can move jobs which
+    /// violate their rules to unassigned, see [`FeatureState::accept_initial_solution`].
     pub fn new_from_solution(
+        problem: Arc<Problem>,
+        solution: (Solution, Option<Cost>),
+        environment: Arc<Environment>,
+    ) -> Self {
+        let mut ctx = Self::new_from_fixed_solution(problem, solution, environment);
+        ctx.problem.goal.accept_initial_solution(&mut ctx.solution);
+        ctx.restore();
+
+        ctx
+    }
+
+    /// Creates insertion context from existing solution whose jobs stay in their tours, also when they violate rules.
+    pub fn new_from_fixed_solution(
         problem: Arc<Problem>,
         solution: (Solution, Option<Cost>),
         environment: Arc<Environment>,

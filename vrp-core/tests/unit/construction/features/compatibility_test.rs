@@ -1,4 +1,6 @@
 use super::*;
+use crate::construction::enablers::FeatureCombinator;
+use crate::construction::features::create_activity_balanced_feature;
 use crate::helpers::construction::heuristics::TestInsertionContextBuilder;
 use crate::helpers::models::domain::TestGoalContextBuilder;
 use crate::helpers::models::problem::TestSingleBuilder;
@@ -213,13 +215,30 @@ fn can_accept_initial_solution_impl(
         assert_eq!(route_ctx.route().tour.contains(&job), is_kept, "job {idx}");
         assert_eq!(solution_ctx.unassigned.contains_key(&job), !is_kept, "job {idx}");
     });
-    assert!(
-        solution_ctx
-            .unassigned
-            .values()
-            .all(|info| matches!(info, UnassignmentInfo::Simple(code) if *code == VIOLATION_CODE))
-    );
+    assert!(solution_ctx.unassigned.values().all(|info| matches!(info, UnassignmentInfo::Unknown)));
     assert_eq!(route_ctx.state().get_current_compatibility().cloned(), expected_state);
+}
+
+#[test]
+fn can_accept_initial_solution_when_combined_with_another_feature() {
+    let other = create_activity_balanced_feature("other").unwrap();
+    let combined = FeatureCombinator::default().add_features(&[other, create_feature()]).combine().unwrap();
+    let create_activity = |compat: &str| {
+        ActivityBuilder::with_location(1).job(Some(create_test_single(Some(compat.to_string())))).build()
+    };
+    let route_ctx = RouteContextBuilder::default()
+        .with_route(
+            RouteBuilder::with_default_vehicle()
+                .add_activities(["food", "junk"].into_iter().map(create_activity))
+                .build(),
+        )
+        .build();
+    let mut solution_ctx = TestInsertionContextBuilder::default().with_routes(vec![route_ctx]).build().solution;
+
+    combined.state.unwrap().accept_initial_solution(&mut solution_ctx);
+
+    assert_eq!(solution_ctx.routes[0].route().tour.job_count(), 1);
+    assert_eq!(solution_ctx.unassigned.len(), 1);
 }
 
 #[test]

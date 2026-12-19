@@ -122,8 +122,9 @@ You can supply initial solution to start with using `-i` option. Amount of initi
 overridden using `init-size` option.
 
 When a tour of the initial solution has jobs of different `compatibility`, one class stays in the tour and the other
-jobs start as unassigned. The class which stays is the one of the jobs locked to the tour by a relation, otherwise the
-one most jobs have, and the first in alphabetical order when several have the same amount of jobs.
+jobs start as unassigned. The class which stays is the one of the jobs in a [relation](../concepts/pragmatic/problem/relations.md),
+otherwise the one most jobs have, and the first in alphabetical order when several have the same amount of jobs. Jobs in
+a relation always stay in the tour.
 
 
 ### Writing solution to file

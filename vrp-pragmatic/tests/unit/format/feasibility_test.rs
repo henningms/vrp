@@ -4,6 +4,7 @@ use crate::format::solution::{Interval, Solution};
 use crate::format::{CoordIndex, Location};
 use crate::format_time;
 use crate::helpers::*;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 use vrp_core::construction::heuristics::InsertionContext;
@@ -1459,28 +1460,102 @@ fn check_job_respects_compatibility_of_jobs_in_saved_tour() {
     assert_eq!(result.vehicles[0].violations[0].code, "COMPATIBILITY_CONSTRAINT");
 }
 
-#[test]
-fn check_job_gives_same_answer_for_saved_tour_with_mixed_compatibility() {
-    let vehicles = vec![VehicleType { capacity: Some(vec![10]), ..create_default_vehicle("my_vehicle") }];
-    let jobs = vec![
-        create_delivery_job_with_compatibility("job1", (1., 0.), "junk"),
-        create_delivery_job_with_compatibility("job2", (2., 0.), "food"),
-    ];
-    let (problem, matrix) = build_problem_and_matrix(vehicles, jobs);
-    let stops = vec![("job1", "delivery", (1., 0.)), ("job2", "delivery", (2., 0.))];
-    let solution_json = build_solution_json("my_vehicle_1", "my_vehicle", (0., 0.), stops, 2);
+/// Creates two contexts with the same saved tour with two jobs: the first one has different compatibility values there,
+/// the second one has none.
+fn create_mixed_compatibility_contexts(
+    capacity: i32,
+    limits: Option<VehicleLimits>,
+) -> (FeasibilityContext, FeasibilityContext) {
+    let create_context = |jobs: Vec<Job>| {
+        let vehicles = vec![VehicleType {
+            capacity: Some(vec![capacity]),
+            limits: limits.clone(),
+            ..create_default_vehicle("my_vehicle")
+        }];
+        // NOTE: the problem has the compatibility feature only when there is a job with a value in the plan
+        let (problem, matrix) = build_problem_and_matrix(vehicles, jobs);
+        let stops = vec![("job1", "delivery", (1., 0.)), ("job2", "delivery", (4., 0.))];
+        let solution_json = build_solution_json("my_vehicle_1", "my_vehicle", (0., 0.), stops, 2);
+
+        FeasibilityContext::new(problem, vec![matrix], &solution_json, &[]).expect("cannot build context")
+    };
+
+    (
+        create_context(vec![
+            create_delivery_job_with_compatibility("job1", (1., 0.), "food"),
+            create_delivery_job_with_compatibility("job2", (4., 0.), "junk"),
+        ]),
+        create_context(vec![create_delivery_job("job1", (1., 0.)), create_delivery_job("job2", (4., 0.))]),
+    )
+}
+
+fn get_vehicle_answer(ctx: &FeasibilityContext, candidate: &Job) -> (Option<Float>, Vec<String>) {
+    let result = ctx.check_job(candidate).expect("check_job failed");
+    assert_eq!(result.vehicles.len(), 1);
+
+    (result.vehicles[0].cost_delta, result.vehicles[0].violations.iter().map(|v| v.code.clone()).collect())
+}
+
+parameterized_test! {check_job_sees_all_jobs_of_saved_tour_with_mixed_compatibility, (capacity, max_duration, expected, expected_with_value), {
+    check_job_sees_all_jobs_of_saved_tour_with_mixed_compatibility_impl(capacity, max_duration, expected, expected_with_value);
+}}
+
+check_job_sees_all_jobs_of_saved_tour_with_mixed_compatibility! {
+    case_01_fits: (3, None, None, "COMPATIBILITY_CONSTRAINT"),
+    // capacity is checked before compatibility
+    case_02_capacity: (2, None, Some("CAPACITY_CONSTRAINT"), "CAPACITY_CONSTRAINT"),
+    // the tour takes 10 with the two jobs, the candidate adds its service time
+    case_03_duration: (3, Some(10.), Some("MAX_DURATION_CONSTRAINT"), "COMPATIBILITY_CONSTRAINT"),
+}
+
+fn check_job_sees_all_jobs_of_saved_tour_with_mixed_compatibility_impl(
+    capacity: i32,
+    max_duration: Option<Float>,
+    expected: Option<&str>,
+    expected_with_value: &str,
+) {
+    let limits = max_duration.map(|max_duration| VehicleLimits {
+        max_distance: None,
+        max_duration: Some(max_duration),
+        tour_size: None,
+    });
+    let candidate = create_delivery_job("candidate", (4., 0.));
 
     // NOTE: jobs of a tour are enumerated in different order from one context to another
     (0..20).for_each(|_| {
-        let ctx = FeasibilityContext::new(problem.clone(), vec![matrix.clone()], &solution_json, &[])
-            .expect("cannot build context");
-        let is_feasible = |compatibility: &str| {
-            ctx.check_job(&create_delivery_job_with_compatibility("candidate", (1., 0.), compatibility))
-                .expect("check_job failed")
-                .is_feasible
-        };
+        let (mixed, plain) = create_mixed_compatibility_contexts(capacity, limits.clone());
 
-        assert!(is_feasible("food"));
-        assert!(!is_feasible("junk"));
+        let (cost_delta, violations) = get_vehicle_answer(&mixed, &candidate);
+
+        assert_eq!(violations, expected.map(String::from).into_iter().collect::<Vec<_>>());
+        // the tour visits the candidate's location already
+        assert_eq!(cost_delta, expected.is_none().then_some(0.));
+        assert_eq!((cost_delta, violations), get_vehicle_answer(&plain, &candidate));
+
+        ["food", "junk", "toys"].into_iter().for_each(|compatibility| {
+            let candidate = create_delivery_job_with_compatibility("candidate", (4., 0.), compatibility);
+            assert_eq!(get_vehicle_answer(&mixed, &candidate), (None, vec![expected_with_value.to_string()]));
+        });
     });
+}
+
+#[test]
+fn to_solution_json_keeps_saved_tour_with_mixed_compatibility() {
+    let get_plan = |ctx: &FeasibilityContext| {
+        let solution: Solution = serde_json::from_str(&ctx.to_solution_json().unwrap()).unwrap();
+        let job_ids = solution.tours.iter().map(get_ids_from_tour).collect::<Vec<_>>();
+        assert!(solution.unassigned.is_none());
+
+        (job_ids, solution.statistic.cost)
+    };
+    let (mut mixed, plain) = create_mixed_compatibility_contexts(3, None);
+
+    let (job_ids, cost) = get_plan(&mixed);
+    assert_eq!(job_ids, vec![["departure", "job1", "job2", "arrival"].map(|id| to_strings(vec![id])).to_vec()]);
+    assert_eq!((job_ids, cost), get_plan(&plain));
+
+    mixed.accept_job(&create_delivery_job("candidate", (4., 0.))).expect("cannot accept candidate");
+    let (job_ids, _) = get_plan(&mixed);
+    let job_ids = job_ids.into_iter().flatten().flatten().collect::<HashSet<_>>();
+    assert_eq!(job_ids, to_strings(vec!["departure", "job1", "job2", "candidate", "arrival"]).into_iter().collect());
 }

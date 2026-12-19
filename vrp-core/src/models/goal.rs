@@ -425,8 +425,8 @@ pub trait FeatureState: Send + Sync {
     fn accept_route_state(&self, route_ctx: &mut RouteContext);
 
     /// Accepts a solution which was created outside of the solver, e.g. an initial one, and might violate the rules
-    /// of the feature. Called once, before `accept_solution_state`, and allows to move violating jobs to unassigned.
-    /// The default implementation keeps the solution as it is.
+    /// of the feature. Called once before the search, followed by `accept_solution_state`, and allows to move violating
+    /// jobs to unassigned. The default implementation keeps the solution as it is.
     fn accept_initial_solution(&self, _solution_ctx: &mut SolutionContext) {}
 
     /// Accepts insertion solution context allowing to update job insertion data.

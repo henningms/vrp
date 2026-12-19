@@ -58,6 +58,22 @@ pub fn solve_with_metaheuristic_and_iterations_without_check(
     solve(problem, matrices, generations, false)
 }
 
+/// Inserts unassigned jobs of given solution with a single pass of cheapest insertion heuristic.
+pub fn recreate_init_solution(problem: Problem, matrices: Option<Vec<Matrix>>, init_solution: &Solution) -> Solution {
+    let environment = create_test_environment(None);
+    get_core_solution(problem, matrices, true, |problem: Arc<CoreProblem>| {
+        let population = create_elitism_population(problem.goal.clone(), environment.clone());
+        let refinement_ctx =
+            RefinementContext::new(problem.clone(), Box::new(population), TelemetryMode::None, environment.clone());
+        let solution = to_core_solution(init_solution, problem.clone(), environment.random.clone())
+            .expect("cannot read init solution");
+
+        RecreateWithCheapest::new(environment.random.clone())
+            .run(&refinement_ctx, InsertionContext::new_from_solution(problem, (solution, None), environment))
+            .into()
+    })
+}
+
 /// Runs solver with default metaheuristic and default amount of generations starting from given solution.
 pub fn solve_with_init_solution(
     problem: Problem,

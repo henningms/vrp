@@ -160,7 +160,6 @@ pub fn create_insertion_context_from_solution(
         environment,
     };
 
-    insertion_ctx.problem.goal.accept_initial_solution(&mut insertion_ctx.solution);
     update_insertion_context(&mut insertion_ctx);
 
     insertion_ctx

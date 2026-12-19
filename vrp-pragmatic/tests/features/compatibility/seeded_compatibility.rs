@@ -130,6 +130,17 @@ fn can_separate_values_mixed_in_init_solution() {
 }
 
 #[test]
+fn can_insert_job_separated_from_init_solution_in_one_pass() {
+    let (problem, init_solution) = create_food_food_junk_problem(None);
+    let matrix = create_matrix_from_problem(&problem);
+
+    let solution = recreate_init_solution(problem, Some(vec![matrix]), &init_solution);
+
+    assert!(solution.unassigned.is_none());
+    assert_eq!(get_job_ids_by_tour(&solution), vec![vec!["food1", "food2"], vec!["junk"]]);
+}
+
+#[test]
 fn can_keep_locked_job_when_values_are_mixed_in_init_solution() {
     let relations = vec![create_relation(RelationType::Any, vec!["junk"])];
     let (problem, init_solution) = create_food_food_junk_problem(Some(relations));
