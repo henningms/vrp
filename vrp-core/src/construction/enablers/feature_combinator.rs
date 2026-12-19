@@ -1,5 +1,9 @@
 //! This module provides some helper functionality to combine and use multiple features together.
 
+#[cfg(test)]
+#[path = "../../../tests/unit/construction/enablers/feature_combinator_test.rs"]
+mod feature_combinator_test;
+
 use crate::construction::heuristics::*;
 use crate::models::common::Cost;
 use crate::models::problem::Job;
@@ -117,7 +121,8 @@ impl FeatureState for CombinedFeatureState {
     }
 
     fn accept_route_state(&self, route_ctx: &mut RouteContext) {
-        accept_route_state_with_states(&self.states, route_ctx)
+        // NOTE: should not use a version which clears the route state as it has states of other features too
+        self.states.iter().for_each(|state| state.accept_route_state(route_ctx));
     }
 
     fn accept_solution_state(&self, ctx: &mut SolutionContext) {
