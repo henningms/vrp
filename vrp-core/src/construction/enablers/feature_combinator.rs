@@ -96,7 +96,6 @@ fn combine_features(
     let state: Option<Arc<dyn FeatureState>> = match states.len() {
         0 => None,
         1 => states.first().cloned(),
-        // TODO: combined feature state seems behave differently: check reload with one state wrapped in CombinedFeatureState
         _ => Some(Arc::new(CombinedFeatureState::new(states))),
     };
 
