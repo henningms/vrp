@@ -6,7 +6,7 @@ use super::*;
 use crate::format::get_indices;
 use crate::format::solution::activity_matcher::*;
 use crate::utils::combine_error_results;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use vrp_core::construction::clustering::vicinity::ServingPolicy;
 use vrp_core::models::solution::Place;
 use vrp_core::prelude::GenericResult;
@@ -25,6 +25,7 @@ pub fn check_assignment(ctx: &CheckerContext) -> Result<(), Vec<GenericError>> {
         check_sharing(ctx),
         check_lifo(ctx),
         check_groups(ctx),
+        check_compatibility(ctx),
     ])
 }
 
@@ -887,5 +888,33 @@ fn check_groups(ctx: &CheckerContext) -> GenericResult<()> {
     } else {
         let err_info = violations.into_iter().map(|(group, _)| group).collect::<Vec<_>>().join(",");
         Err(format!("job groups are not respected: '{err_info}'").into())
+    }
+}
+
+fn check_compatibility(ctx: &CheckerContext) -> GenericResult<()> {
+    let violations = ctx
+        .solution
+        .tours
+        .iter()
+        .filter_map(|tour| {
+            let values = tour
+                .stops
+                .iter()
+                .flat_map(|stop| stop.activities().iter())
+                .filter_map(|activity| ctx.get_job_by_id(&activity.job_id))
+                .filter_map(|job| job.compatibility.as_deref())
+                .collect::<BTreeSet<_>>();
+
+            (values.len() > 1).then(|| {
+                let values = values.into_iter().collect::<Vec<_>>().join(",");
+                format!("'{}'/{}: '{values}'", tour.vehicle_id, tour.shift_index)
+            })
+        })
+        .collect::<Vec<_>>();
+
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("job compatibility is not respected in tours: {}", violations.join("; ")).into())
     }
 }

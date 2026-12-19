@@ -695,6 +695,57 @@ fn can_detect_group_violations() {
     assert_eq!(result, Err("job groups are not respected: 'group1'".into()));
 }
 
+parameterized_test! {can_check_compatibility, (tours, expected), {
+    can_check_compatibility_impl(tours, expected);
+}}
+
+can_check_compatibility! {
+    case_01_same_value: (vec![vec!["food1", "food2", "any"], vec!["junk"]], Ok(())),
+    case_02_different_values: (
+        vec![vec!["junk", "any", "food1"], vec!["food2"]],
+        Err("job compatibility is not respected in tours: 'v1'/0: 'food,junk'".into()),
+    ),
+    case_03_two_tours: (
+        vec![vec!["food1", "junk"], vec!["food2", "toys"]],
+        Err("job compatibility is not respected in tours: 'v1'/0: 'food,junk'; 'v2'/0: 'food,toys'".into()),
+    ),
+}
+
+fn can_check_compatibility_impl(tours: Vec<Vec<&str>>, expected: GenericResult<()>) {
+    let problem = Problem {
+        plan: Plan {
+            jobs: vec![
+                create_delivery_job_with_compatibility("food1", (1., 0.), "food"),
+                create_delivery_job_with_compatibility("food2", (1., 0.), "food"),
+                create_delivery_job_with_compatibility("junk", (1., 0.), "junk"),
+                create_delivery_job_with_compatibility("toys", (1., 0.), "toys"),
+                create_delivery_job("any", (1., 0.)),
+            ],
+            ..create_empty_plan()
+        },
+        fleet: Fleet {
+            vehicles: vec![VehicleType {
+                vehicle_ids: vec!["v1".to_string(), "v2".to_string()],
+                ..create_default_vehicle_type()
+            }],
+            ..create_default_fleet()
+        },
+        ..create_empty_problem()
+    };
+    let solution = tours.into_iter().enumerate().fold(SolutionBuilder::default(), |builder, (idx, job_ids)| {
+        let stops = std::iter::once(StopBuilder::default().coordinate((0., 0.)).build_departure())
+            .chain(job_ids.iter().map(|id| StopBuilder::default().coordinate((1., 0.)).build_single(id, "delivery")))
+            .chain(std::iter::once(StopBuilder::default().coordinate((0., 0.)).build_arrival()))
+            .collect();
+
+        builder.tour(TourBuilder::default().vehicle_id(&format!("v{}", idx + 1)).stops(stops).build())
+    });
+    let core_problem = Arc::new(problem.clone().read_pragmatic().unwrap());
+    let ctx = CheckerContext::new(core_problem, problem, None, solution.build()).unwrap();
+
+    assert_eq!(check_compatibility(&ctx), expected);
+}
+
 fn create_ride_stop_limits_parts(
     limits: RideStopLimits,
     activities: Vec<(&str, &str, &str, f64)>,
