@@ -59,8 +59,13 @@ pub fn solve_with_metaheuristic_and_iterations_without_check(
 }
 
 /// Runs solver with default metaheuristic and default amount of generations starting from given solution.
-pub fn solve_with_init_solution(problem: Problem, matrices: Option<Vec<Matrix>>, init_solution: &Solution) -> Solution {
-    solve_from(problem, matrices, Some(init_solution), 200, true)
+pub fn solve_with_init_solution(
+    problem: Problem,
+    matrices: Option<Vec<Matrix>>,
+    init_solution: &Solution,
+    perform_check: bool,
+) -> Solution {
+    solve_from(problem, matrices, Some(init_solution), 200, perform_check)
 }
 
 pub fn solve(problem: Problem, matrices: Option<Vec<Matrix>>, generations: usize, perform_check: bool) -> Solution {

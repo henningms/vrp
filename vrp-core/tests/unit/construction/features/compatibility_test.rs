@@ -35,7 +35,7 @@ fn create_test_route_ctx(compatibility: Option<String>) -> RouteContext {
             RouteStateBuilder::default()
                 .set_route_state(|state| {
                     if let Some(compatibility) = &compatibility {
-                        state.set_current_compatibility(compatibility.clone())
+                        state.set_current_compatibility(TourCompatibility::Single(compatibility.clone()))
                     }
                 })
                 .build(),
@@ -87,7 +87,7 @@ fn can_accept_route_state_impl(route_compat: Option<&str>, expected: Option<&str
     state.accept_route_state(&mut route_ctx);
 
     let result = route_ctx.state().get_current_compatibility().cloned();
-    assert_eq!(result, expected);
+    assert_eq!(result, expected.map(TourCompatibility::Single));
 }
 
 parameterized_test! {can_refresh_stale_route_in_accept_solution_state, (job_compats, route_compat, expected), {
@@ -117,14 +117,14 @@ fn can_refresh_stale_route_in_accept_solution_state_impl(
         )
         .build();
     if let Some(compat) = route_compat {
-        route_ctx.state_mut().set_current_compatibility(compat.to_string());
+        route_ctx.state_mut().set_current_compatibility(TourCompatibility::Single(compat.to_string()));
     }
     let mut solution_ctx = TestInsertionContextBuilder::default().with_routes(vec![route_ctx]).build().solution;
 
     create_feature().state.unwrap().accept_solution_state(&mut solution_ctx);
 
-    let result = solution_ctx.routes[0].state().get_current_compatibility().map(|v| v.as_str());
-    assert_eq!(result, expected);
+    let result = solution_ctx.routes[0].state().get_current_compatibility().cloned();
+    assert_eq!(result, expected.map(|value| TourCompatibility::Single(value.to_string())));
 }
 
 #[test]
@@ -154,6 +154,87 @@ fn can_accept_another_value_after_last_job_with_value_is_removed() {
     assert!(insertion_ctx.solution.routes[0].route_mut().tour.remove(&Job::Single(food)));
     insertion_ctx.restore();
     assert!(is_accepted(&insertion_ctx));
+}
+
+parameterized_test! {can_accept_initial_solution, (jobs, expected, expected_state), {
+    can_accept_initial_solution_impl(jobs, expected, expected_state);
+}}
+
+can_accept_initial_solution! {
+    case_01_one_value: (vec![(Some("food"), false), (Some("food"), false), (None, false)], vec![0, 1, 2], single("food")),
+    case_02_most_jobs: (vec![(Some("food"), false), (Some("junk"), false), (Some("junk"), false)], vec![1, 2], single("junk")),
+    case_03_tie: (vec![(Some("junk"), false), (Some("food"), false), (None, false)], vec![1, 2], single("food")),
+    case_04_locked: (
+        vec![(Some("food"), false), (Some("food"), false), (Some("junk"), true), (None, false)],
+        vec![2, 3],
+        single("junk"),
+    ),
+    case_05_locked_with_different_values: (
+        vec![(Some("food"), true), (Some("junk"), true), (Some("food"), false), (Some("toys"), false), (None, false)],
+        vec![0, 1, 4],
+        Some(TourCompatibility::Mixed),
+    ),
+}
+
+fn single(value: &str) -> Option<TourCompatibility> {
+    Some(TourCompatibility::Single(value.to_string()))
+}
+
+fn can_accept_initial_solution_impl(
+    jobs: Vec<(Option<&str>, bool)>,
+    expected: Vec<usize>,
+    expected_state: Option<TourCompatibility>,
+) {
+    let singles = jobs.iter().map(|(compat, _)| create_test_single(compat.map(|v| v.to_string()))).collect::<Vec<_>>();
+    let route_ctx = RouteContextBuilder::default()
+        .with_route(
+            RouteBuilder::with_default_vehicle()
+                .add_activities(
+                    singles.iter().map(|single| ActivityBuilder::with_location(1).job(Some(single.clone())).build()),
+                )
+                .build(),
+        )
+        .build();
+    let mut solution_ctx = TestInsertionContextBuilder::default().with_routes(vec![route_ctx]).build().solution;
+    solution_ctx.locked = singles
+        .iter()
+        .zip(&jobs)
+        .filter(|(_, (_, is_locked))| *is_locked)
+        .map(|(single, _)| Job::Single(single.clone()))
+        .collect();
+    let state = create_feature().state.unwrap();
+
+    state.accept_initial_solution(&mut solution_ctx);
+    state.accept_solution_state(&mut solution_ctx);
+
+    let route_ctx = &solution_ctx.routes[0];
+    singles.into_iter().map(Job::Single).enumerate().for_each(|(idx, job)| {
+        let is_kept = expected.contains(&idx);
+        assert_eq!(route_ctx.route().tour.contains(&job), is_kept, "job {idx}");
+        assert_eq!(solution_ctx.unassigned.contains_key(&job), !is_kept, "job {idx}");
+    });
+    assert!(
+        solution_ctx
+            .unassigned
+            .values()
+            .all(|info| matches!(info, UnassignmentInfo::Simple(code) if *code == VIOLATION_CODE))
+    );
+    assert_eq!(route_ctx.state().get_current_compatibility().cloned(), expected_state);
+}
+
+#[test]
+fn can_refuse_any_value_in_tour_with_different_values() {
+    let mut route_ctx = create_test_route_ctx(None);
+    route_ctx.state_mut().set_current_compatibility(TourCompatibility::Mixed);
+    let solution_ctx = TestInsertionContextBuilder::default().with_routes(vec![route_ctx]).build().solution;
+    let constraint = create_feature().constraint.unwrap();
+    let evaluate = |compat: Option<&str>| {
+        let job = Job::Single(create_test_single(compat.map(|v| v.to_string())));
+        constraint.evaluate(&MoveContext::route(&solution_ctx, &solution_ctx.routes[0], &job))
+    };
+
+    assert_eq!(evaluate(Some("food")), ConstraintViolation::fail(VIOLATION_CODE));
+    assert_eq!(evaluate(None), None);
 }
 
 parameterized_test! {can_merge_jobs, (source_compat, candidate_compat, expected), {

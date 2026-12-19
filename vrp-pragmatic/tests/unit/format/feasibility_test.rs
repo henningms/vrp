@@ -1458,3 +1458,29 @@ fn check_job_respects_compatibility_of_jobs_in_saved_tour() {
     assert!(!result.is_feasible);
     assert_eq!(result.vehicles[0].violations[0].code, "COMPATIBILITY_CONSTRAINT");
 }
+
+#[test]
+fn check_job_gives_same_answer_for_saved_tour_with_mixed_compatibility() {
+    let vehicles = vec![VehicleType { capacity: Some(vec![10]), ..create_default_vehicle("my_vehicle") }];
+    let jobs = vec![
+        create_delivery_job_with_compatibility("job1", (1., 0.), "junk"),
+        create_delivery_job_with_compatibility("job2", (2., 0.), "food"),
+    ];
+    let (problem, matrix) = build_problem_and_matrix(vehicles, jobs);
+    let stops = vec![("job1", "delivery", (1., 0.)), ("job2", "delivery", (2., 0.))];
+    let solution_json = build_solution_json("my_vehicle_1", "my_vehicle", (0., 0.), stops, 2);
+
+    // NOTE: jobs of a tour are enumerated in different order from one context to another
+    (0..20).for_each(|_| {
+        let ctx = FeasibilityContext::new(problem.clone(), vec![matrix.clone()], &solution_json, &[])
+            .expect("cannot build context");
+        let is_feasible = |compatibility: &str| {
+            ctx.check_job(&create_delivery_job_with_compatibility("candidate", (1., 0.), compatibility))
+                .expect("check_job failed")
+                .is_feasible
+        };
+
+        assert!(is_feasible("food"));
+        assert!(!is_feasible("junk"));
+    });
+}

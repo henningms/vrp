@@ -5,16 +5,26 @@
 mod compatibility_test;
 
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 custom_dimension!(pub JobCompatibility typeof String);
-custom_tour_state!(CurrentCompatibility typeof String);
+custom_tour_state!(CurrentCompatibility typeof TourCompatibility);
+
+/// Specifies compatibility of the jobs in a tour.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TourCompatibility {
+    /// All jobs with a value have this one.
+    Single(String),
+    /// Jobs have different values which is possible only when they are locked to the tour.
+    Mixed,
+}
 
 /// Creates a compatibility feature as a hard constraint.
 pub fn create_compatibility_feature(name: &str, code: ViolationCode) -> Result<Feature, GenericError> {
     FeatureBuilder::default()
         .with_name(name)
         .with_constraint(CompatibilityConstraint { code })
-        .with_state(CompatibilityState {})
+        .with_state(CompatibilityState { code })
         .build()
 }
 
@@ -28,7 +38,7 @@ impl FeatureConstraint for CompatibilityConstraint {
             MoveContext::Route { route_ctx, job, .. } => job.dimens().get_job_compatibility().and_then(|job_compat| {
                 match route_ctx.state().get_current_compatibility() {
                     None => None,
-                    Some(route_compat) if job_compat == route_compat => None,
+                    Some(TourCompatibility::Single(route_compat)) if job_compat == route_compat => None,
                     _ => ConstraintViolation::fail(self.code),
                 }
             }),
@@ -45,7 +55,9 @@ impl FeatureConstraint for CompatibilityConstraint {
     }
 }
 
-struct CompatibilityState {}
+struct CompatibilityState {
+    code: ViolationCode,
+}
 
 impl FeatureState for CompatibilityState {
     fn accept_insertion(&self, solution_ctx: &mut SolutionContext, route_index: usize, job: &Job) {
@@ -67,6 +79,18 @@ impl FeatureState for CompatibilityState {
         }
     }
 
+    fn accept_initial_solution(&self, solution_ctx: &mut SolutionContext) {
+        let SolutionContext { routes, locked, unassigned, .. } = solution_ctx;
+
+        routes.iter_mut().for_each(|route_ctx| {
+            let jobs = get_surplus_jobs(route_ctx, |job| locked.contains(job));
+            jobs.into_iter().for_each(|job| {
+                route_ctx.route_mut().tour.remove(&job);
+                unassigned.insert(job, UnassignmentInfo::Simple(self.code));
+            });
+        });
+    }
+
     fn accept_solution_state(&self, solution_ctx: &mut SolutionContext) {
         solution_ctx
             .routes
@@ -76,6 +100,47 @@ impl FeatureState for CompatibilityState {
     }
 }
 
-fn get_route_compatibility(route_ctx: &RouteContext) -> Option<String> {
-    route_ctx.route().tour.jobs().filter_map(|job| job.dimens().get_job_compatibility()).next().cloned()
+fn get_route_compatibility(route_ctx: &RouteContext) -> Option<TourCompatibility> {
+    let mut values = route_ctx.route().tour.jobs().filter_map(|job| job.dimens().get_job_compatibility());
+
+    values.next().map(|first| {
+        if values.all(|value| value == first) {
+            TourCompatibility::Single(first.clone())
+        } else {
+            TourCompatibility::Mixed
+        }
+    })
+}
+
+/// Gets the jobs to remove from a tour with different values. The value of locked jobs stays, otherwise the one which
+/// most jobs have, and the first in lexicographical order when there are several. Locked jobs are never returned.
+fn get_surplus_jobs(route_ctx: &RouteContext, is_locked: impl Fn(&Job) -> bool) -> Vec<Job> {
+    let jobs = route_ctx
+        .route()
+        .tour
+        .jobs()
+        .filter_map(|job| job.dimens().get_job_compatibility().map(|value| (job, value)))
+        .collect::<Vec<_>>();
+
+    let counts = jobs.iter().fold(BTreeMap::<_, usize>::new(), |mut acc, (_, value)| {
+        *acc.entry(*value).or_default() += 1;
+        acc
+    });
+
+    if counts.len() < 2 {
+        return Vec::default();
+    }
+
+    let locked_values = jobs.iter().filter(|(job, _)| is_locked(job)).map(|(_, value)| *value).collect::<BTreeSet<_>>();
+    let kept_value = match locked_values.len() {
+        0 => counts.iter().rev().max_by_key(|(_, count)| **count).map(|(value, _)| *value),
+        1 => locked_values.first().copied(),
+        // any other value conflicts with at least one locked job
+        _ => None,
+    };
+
+    jobs.into_iter()
+        .filter(|(job, value)| Some(*value) != kept_value && !is_locked(job))
+        .map(|(job, _)| job.clone())
+        .collect()
 }

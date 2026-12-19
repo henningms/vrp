@@ -13,7 +13,14 @@ are already published. So, I stick to it for now.
 * job `compatibility`: the rule now holds in a tour from an initial solution. Before, the solver did not know the
   compatibility of such a tour until it changed, so it could insert a job with another value beside those already
   there, and the feasibility check accepted such a job too. A tour which loses its last job with a value during the
-  search accepts other values again. An initial solution which itself mixes values in a tour is still not repaired.
+  search accepts other values again.
+* an initial solution with different `compatibility` values in one tour is no longer returned as it is. One value stays:
+  the one of jobs locked to the tour, otherwise the one most jobs have, and the first in alphabetical order when there
+  are several. The other jobs start as unassigned. The feasibility check reads such a tour in the same way, so its
+  answer no longer varies. Locked jobs always stay; when they have different values, the tour accepts no other job with
+  a value. In core, a feature can override `FeatureState::accept_initial_solution` for this.
+* the solution checker reports tours with different `compatibility` values. Solutions with such a tour which passed the
+  check before, e.g. because relations lock the jobs to it, do not pass it anymore.
 * `limits.maxDuration`: the search no longer stretches a tour from an initial solution past its maximum duration when
   it moves the departure to an earlier time.
 

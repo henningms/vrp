@@ -42,7 +42,7 @@ In this example, new jobs can be inserted only after job with id `job1`.
 Please consider the following notes:
 
 * jobs specified in relations are not checked for constraint violations. This might lead to non-feasible solutions
-(e.g. routes with capacity or time window violation).
+(e.g. routes with capacity or time window violation, or with jobs of different `compatibility`).
 * relation with jobs which have multiple pickups or deliveries places are not yet supported
 
 

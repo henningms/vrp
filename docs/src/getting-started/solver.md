@@ -121,6 +121,10 @@ Default termination criteria is max 3000 generations and 300 seconds at max.
 You can supply initial solution to start with using `-i` option. Amount of initial solutions to be built can be
 overridden using `init-size` option.
 
+When a tour of the initial solution has jobs of different `compatibility`, one class stays in the tour and the other
+jobs start as unassigned. The class which stays is the one of the jobs locked to the tour by a relation, otherwise the
+one most jobs have, and the first in alphabetical order when several have the same amount of jobs.
+
 
 ### Writing solution to file
 
