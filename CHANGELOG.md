@@ -8,6 +8,15 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+### Fixed
+
+* job `compatibility`: the rule now holds in a tour from an initial solution. Before, the solver did not know the
+  compatibility of such a tour until it changed, so it could insert a job with another value beside those already
+  there, and the feasibility check accepted such a job too. A tour which loses its last job with a value during the
+  search accepts other values again. An initial solution which itself mixes values in a tour is still not repaired.
+* `limits.maxDuration`: the search no longer stretches a tour from an initial solution past its maximum duration when
+  it moves the departure to an earlier time.
+
 ## [1.49.3] 2026-11-26
 
 ### Added
