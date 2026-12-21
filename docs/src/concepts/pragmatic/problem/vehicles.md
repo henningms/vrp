@@ -46,11 +46,12 @@ A vehicle types are defined by `fleet.vehicles` property and their schema has th
       takes the tour past it pays for the part beyond. The tour duration runs from the departure to the end of the tour,
       waiting and breaks included, but not the waiting which leaving later removes: a tour is charged as if it left as
       late as its jobs' time windows and `start.latest` allow, as the reported schedule does. Each shift's tour is
-      counted on its own. Together with `fixed`, a tour costs the fixed amount plus `time` for the duration beyond
-      `freeDuration`; `distance` and the other costs are charged as usual. It is a part of the `minimize-cost` objective
-      and of the reported cost. It must not be negative, and `0` or no `freeDuration` charges the whole duration. Keep a
-      `distance` cost: within `freeDuration` a longer tour costs no more time, so the distance is what makes the solver
-      choose the shorter one
+      counted on its own. A break taken at the start before leaving counts in the paid duration, though the reported
+      tour duration starts at the departure after it. Together with `fixed`, a tour costs the fixed amount plus `time`
+      for the duration beyond `freeDuration`; `distance` and the other costs are charged as usual. It is a part of the
+      `minimize-cost` objective and of the reported cost. It must not be negative, and `0` or no `freeDuration` charges
+      the whole duration. Keep a `distance` cost: within `freeDuration` a longer tour costs no more time, so the
+      distance is what makes the solver choose the shorter one
 ```json
 "costs": { "fixed": 400, "distance": 0.0005, "time": 0.025, "freeDuration": 14400 }
 ```
