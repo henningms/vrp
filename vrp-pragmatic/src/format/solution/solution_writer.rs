@@ -7,15 +7,15 @@ use crate::format::solution::activity_matcher::get_job_tag;
 use crate::format::solution::model::Timing;
 use crate::format::solution::*;
 use vrp_core::construction::enablers::{
-    ReservedTimesIndex, count_tour_passengers, count_tour_runs, get_route_intervals,
+    ReservedTimesIndex, count_tour_passengers, count_tour_runs, get_paid_duration, get_route_intervals,
 };
 use vrp_core::construction::features::{JobDemandDimension, VehicleCapacityDimension};
 use vrp_core::construction::heuristics::UnassignmentInfo;
 use vrp_core::models::common::*;
 use vrp_core::models::problem::{
     FerryAwareTransportCost, FerryDirection, FerryTransportExtraProperty, JobIdDimension, Multi,
-    StopDurationsExtraProperty, TravelTime, VehicleIdDimension, VehiclePerPassengerCostDimension,
-    VehiclePerRunCostDimension,
+    StopDurationsExtraProperty, TravelTime, VehicleFreeDurationDimension, VehicleIdDimension,
+    VehiclePerPassengerCostDimension, VehiclePerRunCostDimension,
 };
 use vrp_core::models::solution::{Activity, Route};
 use vrp_core::prelude::Float;
@@ -102,6 +102,7 @@ fn create_tour(
 
     let intervals = get_route_intervals(route, |a| get_activity_type(a).is_some_and(|t| t == "reload"));
 
+    let mut distance_cost = Cost::default();
     let mut leg = intervals.into_iter().fold(Leg::empty(), |leg, (start_idx, end_idx)| {
         let (start_delivery, end_pickup) = route.tour.activities_slice(start_idx, end_idx).iter().fold(
             (leg.load.unwrap_or_default(), MultiDimLoad::default()),
@@ -219,9 +220,11 @@ fn create_tour(
                 let total_cost = serving_cost + transport_cost + waiting * vehicle.costs.per_waiting_time;
 
                 let location_distance =
-                    transport.distance(route, prev_location, act.place.location, TravelTime::Departure(prev_departure))
-                        as i64;
-                let distance = leg.statistic.distance + location_distance - commute.forward.distance as i64;
+                    transport.distance(route, prev_location, act.place.location, TravelTime::Departure(prev_departure));
+                if commute.is_zero_distance() {
+                    distance_cost += location_distance * vehicle.costs.per_distance;
+                }
+                let distance = leg.statistic.distance + location_distance as i64 - commute.forward.distance as i64;
 
                 let is_new_stop = match (act.commute.as_ref(), prev_location == act.place.location) {
                     (Some(commute), false) if commute.is_zero_distance() => true,
@@ -316,16 +319,27 @@ fn create_tour(
         leg
     });
 
-    leg.statistic.cost += vehicle.costs.fixed;
-    if let Some(per_run) = vehicle.dimens.get_vehicle_per_run_cost() {
-        leg.statistic.cost += per_run * count_tour_runs(&route.tour) as Float;
-    }
-    if let Some(per_passenger) = vehicle.dimens.get_vehicle_per_passenger_cost() {
-        leg.statistic.cost += per_passenger * count_tour_passengers(&route.tour) as Float;
-    }
+    let with_tour_fees = |travel_cost: Cost| {
+        let mut cost = travel_cost + vehicle.costs.fixed;
+        if let Some(per_run) = vehicle.dimens.get_vehicle_per_run_cost() {
+            cost += per_run * count_tour_runs(&route.tour) as Float;
+        }
+        if let Some(per_passenger) = vehicle.dimens.get_vehicle_per_passenger_cost() {
+            cost += per_passenger * count_tour_passengers(&route.tour) as Float;
+        }
+        cost
+    };
+
+    leg.statistic.cost = with_tour_fees(leg.statistic.cost);
     tour.statistic = leg.statistic;
 
     insert_reserved_times_as_breaks(route, &mut tour, reserved_times_index);
+
+    if vehicle.dimens.get_vehicle_free_duration().is_some() {
+        // NOTE the paid part depends on the duration of the whole tour, so it is not a sum over activities
+        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route, &tour));
+        tour.statistic.cost = with_tour_fees(distance_cost + paid_duration * vehicle.costs.per_driving_time);
+    }
 
     // NOTE remove redundant info from single activity on the stop
     tour.stops
@@ -364,6 +378,27 @@ fn create_tour(
     tour.type_id.clone_from(vehicle.dimens.get_vehicle_type().unwrap());
 
     (tour, departures)
+}
+
+/// Gets the tour duration which the total cost charges. A required break which is taken at the start location right
+/// before leaving belongs to it, although the written departure comes after the break.
+fn get_tour_duration(route: &Route, tour: &Tour) -> Duration {
+    let (start, end) = route.tour.start().zip(route.tour.end()).expect("empty tour");
+    let departure = start.schedule.departure;
+
+    let break_before_leaving = tour
+        .stops
+        .first()
+        .into_iter()
+        .flat_map(|stop| stop.activities().iter())
+        .filter(|activity| activity.activity_type == "break")
+        .filter_map(|activity| activity.time.as_ref())
+        .map(|time| (parse_time(&time.start), parse_time(&time.end)))
+        .filter(|&(_, end)| end <= departure)
+        .map(|(start, end)| end - start)
+        .sum::<Duration>();
+
+    end.schedule.departure - departure + break_before_leaving
 }
 
 /// Re-walks every tour's already-written stops and reports the legs that crossed a ferry.

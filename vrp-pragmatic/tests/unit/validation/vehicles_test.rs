@@ -45,7 +45,14 @@ fn can_detect_zero_costs_impl(costs: (Float, Float), expected: Option<String>) {
     let problem = Problem {
         fleet: Fleet {
             vehicles: vec![VehicleType {
-                costs: VehicleCosts { fixed: None, distance, time, per_run: None, per_passenger: None },
+                costs: VehicleCosts {
+                    fixed: None,
+                    distance,
+                    time,
+                    per_run: None,
+                    per_passenger: None,
+                    free_duration: None,
+                },
                 ..create_default_vehicle_type()
             }],
             ..create_default_fleet()

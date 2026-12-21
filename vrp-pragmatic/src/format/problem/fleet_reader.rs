@@ -240,6 +240,10 @@ pub(super) fn read_fleet(
                     dimens.set_vehicle_per_passenger_cost(per_passenger);
                 }
 
+                if let Some(free_duration) = vehicle.costs.free_duration.filter(|free_duration| *free_duration != 0.) {
+                    dimens.set_vehicle_free_duration(free_duration);
+                }
+
                 if props.has_configurable_capacity {
                     // NOTE plain capacity is read as a single configuration as the whole fleet shares one load type
                     let configurations: Option<Vec<Vec<i32>>> = vehicle

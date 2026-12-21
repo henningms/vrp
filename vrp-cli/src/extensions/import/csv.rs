@@ -134,6 +134,7 @@ mod actual {
                         time: 0.005,
                         per_run: None,
                         per_passenger: None,
+                        free_duration: None,
                     },
                     shifts: vec![VehicleShift {
                         start: ShiftStart {
