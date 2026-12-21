@@ -8,8 +8,10 @@ use std::ops::ControlFlow;
 
 use super::*;
 use crate::construction::enablers::*;
-use crate::models::common::Timestamp;
-use crate::models::problem::{ActivityCost, JobPassengersDimension, Single, TransportCost, TravelTime};
+use crate::models::common::{Duration, Timestamp};
+use crate::models::problem::{
+    ActivityCost, JobPassengersDimension, Single, TransportCost, TravelTime, VehicleFreeDurationDimension,
+};
 use crate::models::solution::Activity;
 use rosomaxa::utils::UnwrapValue;
 
@@ -427,6 +429,10 @@ impl CostObjective {
         let target = activity_ctx.target;
         let next = activity_ctx.next;
 
+        if let Some(&free_duration) = route_ctx.route().actor.vehicle.dimens.get_vehicle_free_duration() {
+            return self.estimate_activity_with_free_duration(route_ctx, activity_ctx, free_duration);
+        }
+
         let (tp_cost_left, act_cost_left, dep_time_left) =
             self.analyze_route_leg(route_ctx, prev, target, prev.schedule.departure);
 
@@ -462,6 +468,72 @@ impl CostObjective {
         let old_costs = tp_cost_old + act_cost_old + waiting_cost;
 
         new_costs - old_costs
+    }
+
+    /// Estimates the cost change from the changes of the tour distance and duration, as the total cost is
+    /// calculated: which part of the duration change is paid depends on the current tour duration, so summing up
+    /// the costs of single legs is not enough.
+    fn estimate_activity_with_free_duration(
+        &self,
+        route_ctx: &RouteContext,
+        activity_ctx: &ActivityContext,
+        free_duration: Duration,
+    ) -> Float {
+        let ActivityContext { index, prev, target, next } = activity_ctx;
+        let tour = &route_ctx.route().tour;
+        let (Some(start), Some(end)) = (tour.start(), tour.end()) else { return Cost::default() };
+        let departure = prev.schedule.departure;
+
+        let (mut distance_change, mut departure_at_last) = self.travel_leg(route_ctx, prev, target, departure);
+        if let Some(next) = next {
+            let (distance, departure) = self.travel_leg(route_ctx, target, next, departure_at_last);
+            distance_change += distance;
+            departure_at_last = departure;
+        }
+
+        let (tour_duration, duration_change) = match next {
+            // an empty tour costs nothing yet, also when its end is away from its start
+            _ if !tour.has_jobs() => (0., departure_at_last - start.schedule.departure),
+            None => (end.schedule.departure - start.schedule.departure, departure_at_last - departure),
+            Some(next) => {
+                let (distance, departure_at_next) = self.travel_leg(route_ctx, prev, next, departure);
+                distance_change -= distance;
+
+                let shift = departure_at_last - departure_at_next;
+                // the waiting at next itself is a part of the shift already
+                let waiting_after_next =
+                    route_ctx.state().get_schedule_at(index + 2).map_or(0., |state| state.waiting_time);
+                let duration_change =
+                    if waiting_after_next > 0. { (shift - waiting_after_next).max(0.) } else { shift };
+
+                (end.schedule.departure - start.schedule.departure, duration_change)
+            }
+        };
+
+        let actor = route_ctx.route().actor.as_ref();
+        let (vehicle_costs, driver_costs) = (&actor.vehicle.costs, &actor.driver.costs);
+
+        distance_change * (vehicle_costs.per_distance + driver_costs.per_distance)
+            + duration_change * driver_costs.per_tour_duration()
+            + estimate_paid_duration_change(free_duration, tour_duration, duration_change)
+                * vehicle_costs.per_tour_duration()
+    }
+
+    /// Returns the distance from the start to the end activity and the departure from the latter.
+    fn travel_leg(
+        &self,
+        route_ctx: &RouteContext,
+        start: &Activity,
+        end: &Activity,
+        time: Timestamp,
+    ) -> (Distance, Timestamp) {
+        let route = route_ctx.route();
+        let (from, to, travel_time) = (start.place.location, end.place.location, TravelTime::Departure(time));
+
+        let arrival = time + self.transport.duration(route, from, to, travel_time);
+        let departure = self.activity.estimate_departure(route, end, arrival).unwrap_value();
+
+        (self.transport.distance(route, from, to, travel_time), departure)
     }
 
     fn analyze_route_leg(

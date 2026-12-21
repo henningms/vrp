@@ -16,6 +16,9 @@ pub use self::multi_trip::*;
 mod only_vehicle_activity_cost;
 pub use self::only_vehicle_activity_cost::*;
 
+mod free_duration;
+pub use self::free_duration::*;
+
 mod route_intervals;
 pub use self::route_intervals::*;
 

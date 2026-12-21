@@ -15,6 +15,8 @@ custom_dimension!(pub VehicleId typeof String);
 custom_dimension!(pub VehiclePerRunCost typeof Cost);
 // a cost charged for every passenger of the tour's jobs, see `construction::enablers::count_tour_passengers`
 custom_dimension!(pub VehiclePerPassengerCost typeof Cost);
+// a tour duration for which the vehicle's time costs are not charged, see `construction::enablers::get_paid_duration`
+custom_dimension!(pub VehicleFreeDuration typeof Duration);
 
 /// Represents operating costs for driver and vehicle.
 #[derive(Clone, Debug)]
@@ -29,6 +31,13 @@ pub struct Costs {
     pub per_waiting_time: Float,
     /// Cost per service time unit.
     pub per_service_time: Float,
+}
+
+impl Costs {
+    /// Returns the cost which the total cost charges per unit of the tour duration.
+    pub(crate) fn per_tour_duration(&self) -> Float {
+        self.per_driving_time.max(self.per_service_time).max(self.per_waiting_time)
+    }
 }
 
 /// Represents driver detail (reserved for future use).
