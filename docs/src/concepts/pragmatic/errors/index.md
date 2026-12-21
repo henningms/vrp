@@ -875,6 +875,12 @@ remove `stopDuration` from them.
 number. To fix it, use a non-negative number, or `0` or no `perPassenger` at all for a vehicle without a
 per-passenger cost.
 
+### E9309
+
+`invalid free duration` is returned when a vehicle type's `costs.freeDuration` is negative or not a finite number. To
+fix it, use a non-negative number of seconds, or `0` or no `freeDuration` at all for a vehicle which pays for the whole
+tour duration.
+
 ### E9501
 
 `duration offset cells do not match the matrix` is returned when a matrix's `durationOffsets.cells` has a different
