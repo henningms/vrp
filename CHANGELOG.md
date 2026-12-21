@@ -8,6 +8,8 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+## [1.50.0] 2026-12-21
+
 ### Added
 
 * Two optional steps after solving passenger problems. `--optimize-passenger-runs` exchanges complete
