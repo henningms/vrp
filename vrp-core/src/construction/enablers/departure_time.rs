@@ -6,6 +6,7 @@ use crate::construction::enablers::*;
 use crate::construction::heuristics::RouteContext;
 use crate::models::common::Timestamp;
 use crate::models::problem::{ActivityCost, TransportCost, TravelTime};
+use crate::models::solution::Route;
 use rosomaxa::prelude::Float;
 
 /// Tries to move forward route's departure time.
@@ -15,14 +16,36 @@ pub fn advance_departure_time(
     transport: &dyn TransportCost,
     consider_whole_tour: bool,
 ) {
-    // the clamp's backward bound holds only up to rounding, and a ferry's arrival lookup can be optimistic, so under
-    // offsets the start moves only when the whole tour, re-timed from it, is still on time
-    if let Some(new_departure_time) = try_advance_departure_time(route_ctx, transport, consider_whole_tour)
-        && (!transport.has_duration_offsets()
-            || is_on_time_when_leaving_at(route_ctx.route(), activity, transport, new_departure_time))
-    {
+    let Some(new_departure_time) = try_advance_departure_time(route_ctx, transport, consider_whole_tour) else {
+        return;
+    };
+    let route = route_ctx.route();
+
+    let is_accepted = if transport.has_reserved_times(&route.actor) {
+        // the advance is computed from the waiting of the current schedule, but a later start can move a reserved time
+        // into the tour or out of it, so the start moves only when the tour, re-timed from it, is on time and shorter
+        is_shorter_on_time_when_leaving_at(route, activity, transport, new_departure_time)
+    } else {
+        // the clamp's backward bound holds only up to rounding, and a ferry's arrival lookup can be optimistic, so
+        // under offsets the start moves only when the whole tour, re-timed from it, is still on time
+        !transport.has_duration_offsets() || is_on_time_when_leaving_at(route, activity, transport, new_departure_time)
+    };
+
+    if is_accepted {
         update_route_departure(route_ctx, activity, transport, new_departure_time);
     }
+}
+
+fn is_shorter_on_time_when_leaving_at(
+    route: &Route,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    departure: Timestamp,
+) -> bool {
+    let (Some(start), Some(end)) = (route.tour.start(), route.tour.end()) else { return false };
+    let duration = end.schedule.departure - start.schedule.departure;
+
+    get_end_when_leaving_at(route, activity, transport, departure).is_some_and(|end| end - departure < duration)
 }
 
 /// Tries to move backward route's departure time.

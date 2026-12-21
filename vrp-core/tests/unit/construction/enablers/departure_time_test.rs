@@ -406,3 +406,47 @@ fn is_late_when_service_or_waiting_at_a_stop_delays_the_next_leg_impl(
 
     assert_eq!(on_time, expected);
 }
+
+parameterized_test! {advances_the_departure_with_reserved_times_only_when_shorter_and_on_time, (window_end, expected), {
+    advances_the_departure_with_reserved_times_only_when_shorter_and_on_time_impl(window_end, expected);
+}}
+
+advances_the_departure_with_reserved_times_only_when_shorter_and_on_time! {
+    // leaving at 90 drives through the break from 80 to 110 and arrives at 130
+    case01_late: (110., 0.),
+    case02_on_time_and_shorter: (130., 90.),
+}
+
+fn advances_the_departure_with_reserved_times_only_when_shorter_and_on_time_impl(
+    window_end: Timestamp,
+    expected: Timestamp,
+) {
+    let fleet = FleetBuilder::default()
+        .add_driver(test_driver())
+        .add_vehicle(Vehicle {
+            details: vec![VehicleDetail { end: None, ..test_vehicle_detail() }],
+            ..test_vehicle_with_id("v1")
+        })
+        .build();
+    let mut route_ctx = RouteContextBuilder::default()
+        .with_route(
+            RouteBuilder::default()
+                .with_vehicle(&fleet, "v1")
+                .add_activity(ActivityBuilder::with_location_and_tw(10, TimeWindow::new(100., window_end)).build())
+                .build(),
+        )
+        .build();
+    let reserved_times = ReservedTimesIndex::from([(
+        route_ctx.route().actor.clone(),
+        vec![ReservedTimeSpan { time: TimeSpan::Window(TimeWindow::new(50., 80.)), duration: 30. }],
+    )]);
+    let activity = DynamicActivityCost::new(reserved_times.clone()).unwrap();
+    let transport = DynamicTransportCost::new(reserved_times, TestTransportCost::new_shared()).unwrap();
+    update_route_schedule(&mut route_ctx, &activity, &transport);
+    // the break takes the waiting from 80 to 100 and ten more seconds
+    assert_eq!(route_ctx.route().tour.end().unwrap().schedule.departure, 110.);
+
+    advance_departure_time(&mut route_ctx, &activity, &transport, true);
+
+    assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, expected);
+}

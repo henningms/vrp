@@ -9,7 +9,7 @@ use crate::models::common::{Distance, Duration, Location, Profile};
 use crate::models::solution::Route;
 use std::sync::Arc;
 
-use super::{TransportCost, TravelTime};
+use super::{Actor, TransportCost, TravelTime};
 
 /// A stop duration per routing matrix location: the time to pull over once per stop, on top of each job's own duration.
 #[derive(Clone, Debug, Default)]
@@ -103,6 +103,10 @@ impl TransportCost for StopDurationTransportCost {
 
     fn has_duration_offsets(&self) -> bool {
         self.inner.has_duration_offsets()
+    }
+
+    fn has_reserved_times(&self, actor: &Actor) -> bool {
+        self.inner.has_reserved_times(actor)
     }
 }
 

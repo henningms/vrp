@@ -6,7 +6,7 @@ use crate::models::common::*;
 use crate::models::problem::{ActivityCost, Actor, TransportCost, TravelTime};
 use crate::models::solution::{Activity, Route};
 use rosomaxa::prelude::GenericError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -113,13 +113,16 @@ impl ActivityCost for DynamicActivityCost {
 /// Provides way to calculate transport costs which might contain reserved time.
 pub struct DynamicTransportCost {
     reserved_times_fn: ReservedTimesFn,
+    actors: HashSet<Arc<Actor>>,
     inner: Arc<dyn TransportCost>,
 }
 
 impl DynamicTransportCost {
     /// Creates a new instance of `DynamicTransportCost`.
     pub fn new(reserved_times_index: ReservedTimesIndex, inner: Arc<dyn TransportCost>) -> Result<Self, GenericError> {
-        Ok(Self { reserved_times_fn: create_reserved_times_fn(reserved_times_index)?, inner })
+        let actors = reserved_times_index.keys().cloned().collect();
+
+        Ok(Self { reserved_times_fn: create_reserved_times_fn(reserved_times_index)?, actors, inner })
     }
 }
 
@@ -154,6 +157,10 @@ impl TransportCost for DynamicTransportCost {
 
     fn has_duration_offsets(&self) -> bool {
         self.inner.has_duration_offsets()
+    }
+
+    fn has_reserved_times(&self, actor: &Actor) -> bool {
+        self.actors.contains(actor) || self.inner.has_reserved_times(actor)
     }
 }
 

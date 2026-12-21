@@ -83,6 +83,17 @@ pub(crate) fn is_on_time_when_leaving_at(
     transport: &dyn TransportCost,
     departure: Timestamp,
 ) -> bool {
+    get_end_when_leaving_at(route, activity, transport, departure).is_some()
+}
+
+/// Returns the departure from the last activity of a tour which leaves its start at `departure`, or `None` when an
+/// activity is reached after the end of its time window.
+pub(crate) fn get_end_when_leaving_at(
+    route: &Route,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    departure: Timestamp,
+) -> Option<Timestamp> {
     let start = route.tour.start().unwrap();
 
     route
@@ -94,7 +105,7 @@ pub(crate) fn is_on_time_when_leaving_at(
 
             (schedule.arrival <= a.place.time.end).then_some((a.place.location, schedule.departure))
         })
-        .is_some()
+        .map(|(_, end)| end)
 }
 
 /// Schedules `a` when the vehicle leaves `from` for it at `departure`.

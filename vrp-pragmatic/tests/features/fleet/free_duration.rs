@@ -1,8 +1,13 @@
+use crate::checker::CheckerContext;
 use crate::format::problem::PragmaticProblem;
 use crate::format::problem::*;
 use crate::format::solution::*;
 use crate::helpers::*;
 use crate::{format_time, parse_time};
+use std::sync::Arc;
+use vrp_core::construction::heuristics::InsertionContext;
+use vrp_core::solver::{Solver, VrpConfigBuilder};
+use vrp_core::utils::{DefaultRandom, Environment, Parallelism};
 
 /// A vehicle paid per hour with a minimum: `fixed` pays for the free duration, and `time` for every unit above it.
 fn create_hourly_vehicle(type_id: &str, fixed: f64, free_duration: Option<f64>) -> VehicleType {
@@ -278,4 +283,63 @@ fn rejects_invalid_free_duration_when_reading() {
 
     assert_eq!(read_error_codes(Some(3600.)), Vec::<String>::new());
     assert_eq!(read_error_codes(Some(-1.)), vec!["E9309".to_string()]);
+}
+
+/// Solves the problem and checks the solution, and returns it with its cost as the objective calculates it.
+fn solve_with_objective_cost(problem: Problem) -> (Solution, f64) {
+    let matrix = create_matrix_from_problem(&problem);
+    let core_problem = Arc::new((problem.clone(), vec![matrix.clone()]).read_pragmatic().expect("cannot read problem"));
+    let environment = Arc::new(Environment {
+        random: Arc::new(DefaultRandom::new_repeatable()),
+        parallelism: Parallelism::new_with_cpus(4),
+        ..Environment::default()
+    });
+
+    let core_solution = VrpConfigBuilder::new(core_problem.clone())
+        .set_environment(environment.clone())
+        .prebuild()
+        .and_then(|config| config.with_max_generations(Some(200)).build())
+        .map(|config| Solver::new(core_problem.clone(), config))
+        .and_then(|solver| solver.solve())
+        .expect("cannot solve the problem");
+    let solution = create_solution(&core_problem, &core_solution, &Default::default());
+
+    CheckerContext::new(core_problem.clone(), problem, Some(vec![matrix]), solution.clone())
+        .and_then(|ctx| ctx.check())
+        .expect("check failed");
+
+    let cost = InsertionContext::new_from_fixed_solution(core_problem, (core_solution, None), environment)
+        .get_total_cost()
+        .expect("no total cost");
+
+    (solution, cost)
+}
+
+#[test]
+fn keeps_required_break_and_time_windows_when_leaving_later() {
+    // the vehicle can leave at 0 and waits for the jobs from 100 with its break meanwhile. Leaving at 90 instead
+    // drives through the break, which then makes it late
+    let jobs = vec![
+        create_delivery_job_with_times("first", (10., 0.), vec![(100, 110)], 5.),
+        create_delivery_job_with_times("second", (20., 0.), vec![(115, 135)], 5.),
+        create_delivery_job_with_times("third", (30., 0.), vec![(130, 155)], 5.),
+    ];
+    let vehicle = VehicleType {
+        shifts: vec![VehicleShift {
+            breaks: Some(vec![VehicleBreak::Required {
+                time: VehicleRequiredBreakTime::ExactTime { earliest: format_time(50.), latest: format_time(80.) },
+                duration: 30.,
+            }]),
+            ..create_default_vehicle_shift()
+        }],
+        ..create_hourly_vehicle("hourly", 10., Some(100.))
+    };
+
+    let (solution, objective_cost) = solve_with_objective_cost(create_problem(jobs, vec![vehicle]));
+
+    assert!(solution.unassigned.is_none());
+    assert_eq!(solution.tours.len(), 1);
+    let activities = solution.tours[0].stops.iter().flat_map(|stop| stop.activities()).collect::<Vec<_>>();
+    assert_eq!(activities.iter().filter(|activity| activity.activity_type == "break").count(), 1);
+    assert_eq!(solution.statistic.cost, objective_cost);
 }
