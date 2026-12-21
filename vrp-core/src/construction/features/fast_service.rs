@@ -3,9 +3,8 @@
 mod fast_service_test;
 
 use super::*;
-use crate::construction::enablers::{calculate_travel, calculate_travel_delta};
-use rosomaxa::utils::UnwrapValue;
-use std::collections::HashMap;
+use crate::construction::enablers::{calculate_travel_delta, collect_multi_job_spans, schedule_after};
+use rustc_hash::FxHashMap;
 
 /// Provides the way to build fast service feature.
 pub struct FastServiceFeatureBuilder {
@@ -18,7 +17,7 @@ pub struct FastServiceFeatureBuilder {
 }
 
 impl FastServiceFeatureBuilder {
-    /// Creates a new instance of `RechargeFeatureBuilder`.
+    /// Creates a new instance of `FastServiceFeatureBuilder`.
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -78,7 +77,7 @@ impl FastServiceFeatureBuilder {
 
         FeatureBuilder::default()
             .with_name(self.name.as_str())
-            .with_state(FastServiceState::default())
+            .with_state(MultiJobRangeState::default())
             .with_objective(FastServiceObjective::new(demand_type_fn, is_filtered_job_fn, transport, activity))
             .build()
     }
@@ -99,8 +98,8 @@ enum TimeIntervalType {
     FromStartToEnd,
 }
 
-/// Keeps track of first and last activity in the tour for specific multi job.
-type MultiJobRanges = HashMap<Job, (usize, usize)>;
+/// First and last activity indices and activity count, including partially inserted jobs.
+type MultiJobRanges = FxHashMap<Job, (usize, usize, usize)>;
 /// A function to get a demand type from the job.
 type DemandTypeFn = Arc<dyn Fn(&Single) -> Option<DemandType> + Send + Sync>;
 /// Returns true if job should not be considered for estimation.
@@ -124,7 +123,7 @@ impl FeatureObjective for FastServiceObjective {
             .flat_map(|route_ctx| {
                 route_ctx.route().tour.jobs().filter(|job| !(self.is_filtered_job_fn)(job)).map(|job| match job {
                     Job::Single(_) => self.estimate_single_job(route_ctx, job),
-                    Job::Multi(_) => self.estimate_multi_job(route_ctx, job),
+                    Job::Multi(_) => multi_job_duration(route_ctx, job),
                 })
             })
             .sum::<Cost>()
@@ -145,7 +144,6 @@ impl FeatureObjective for FastServiceObjective {
             }
         };
 
-        // NOTE: for simplicity, we ignore impact on already inserted jobs on local objective level
         match self.get_time_interval_type(&job, single.as_ref()) {
             TimeIntervalType::FromStart => {
                 self.get_departure(route_ctx, activity_ctx) - self.get_start_time(route_ctx, activity_idx)
@@ -185,14 +183,19 @@ impl FastServiceObjective {
     }
 
     fn get_departure(&self, route_ctx: &RouteContext, activity_ctx: &ActivityContext) -> Timestamp {
-        // TODO optimize: clients are interested also in travel delta, so we can do needed calculations once
-        //      and avoid `calculate_travel_delta` call later
-        let (_, (prev_to_tar_dur, _)) = calculate_travel(route_ctx, activity_ctx, self.transport.as_ref());
-        let arrival = activity_ctx.prev.schedule.departure + prev_to_tar_dur;
-
-        self.activity.estimate_departure(route_ctx.route(), activity_ctx.target, arrival).unwrap_value()
+        let prev = activity_ctx.prev;
+        schedule_after(
+            route_ctx.route(),
+            self.activity.as_ref(),
+            self.transport.as_ref(),
+            (prev.place.location, prev.schedule.departure),
+            activity_ctx.target,
+        )
+        .departure
     }
 
+    // Construction bias towards early service, including the time to reach the first
+    // activity. JobDuration below instead estimates the change in multi-job intervals.
     fn get_cost_for_multi_job(&self, route_ctx: &RouteContext, activity_ctx: &ActivityContext) -> Cost {
         let departure = self.get_departure(route_ctx, activity_ctx);
         let range = route_ctx
@@ -210,9 +213,8 @@ impl FastServiceObjective {
 
         let (_, duration_delta) = calculate_travel_delta(route_ctx, activity_ctx, self.transport.as_ref());
 
-        // NOTE ignore impact of insertion
         match (start_idx, activity_ctx.index, end_idx) {
-            (start_idx, activity_idx, end_idx) if activity_idx <= start_idx => {
+            (start_idx, activity_idx, end_idx) if activity_idx < start_idx => {
                 route_ctx.route().tour[end_idx].schedule.departure - departure + duration_delta
             }
             (start_idx, activity_idx, end_idx) if activity_idx >= end_idx => {
@@ -249,18 +251,6 @@ impl FastServiceObjective {
         }) as Cost
     }
 
-    fn estimate_multi_job(&self, route_ctx: &RouteContext, job: &Job) -> Cost {
-        route_ctx
-            .state()
-            .get_multi_job_ranges()
-            .and_then(|job_ranges| job_ranges.get(job))
-            .map(|&(start_idx, end_idx)| {
-                let tour = &route_ctx.route().tour;
-                tour[end_idx].schedule.arrival - tour[start_idx].schedule.departure
-            })
-            .unwrap_or_default()
-    }
-
     fn get_time_interval_type(&self, job: &Job, single: &Single) -> TimeIntervalType {
         if job.as_multi().is_some() {
             return TimeIntervalType::FromFirstToLast;
@@ -275,32 +265,27 @@ impl FastServiceObjective {
     }
 }
 
-#[derive(Default)]
-struct FastServiceState {}
+fn multi_job_duration(route_ctx: &RouteContext, job: &Job) -> Cost {
+    let Some(&(first, last, _)) = route_ctx.state().get_multi_job_ranges().and_then(|ranges| ranges.get(job)) else {
+        return 0.;
+    };
+    let tour = &route_ctx.route().tour;
+    if first == last { 0. } else { tour[last].schedule.arrival - tour[first].schedule.departure }
+}
 
-impl FeatureState for FastServiceState {
+#[derive(Default)]
+struct MultiJobRangeState {}
+
+impl FeatureState for MultiJobRangeState {
     fn accept_insertion(&self, solution_ctx: &mut SolutionContext, route_index: usize, _: &Job) {
         self.accept_route_state(&mut solution_ctx.routes[route_index]);
     }
 
     fn accept_route_state(&self, route_ctx: &mut RouteContext) {
-        // keep track of [start, end] positions of all multi jobs in the given tour
-        let multi_job_ranges: MultiJobRanges = route_ctx
-            .route()
-            .tour
-            .jobs()
-            .filter(|job| job.as_multi().is_some())
-            .map(|job| {
-                let tour = &route_ctx.route().tour;
-                let start_idx = tour.index(job).expect("job start index cannot be found");
-                let end_idx = tour.index_last(job).expect("job end index cannot be found");
-
-                (job.clone(), (start_idx, end_idx))
-            })
-            .collect();
-
-        // NOTE: always override existing state to avoid stale information about multi-jobs
-        route_ctx.state_mut().set_multi_job_ranges(multi_job_ranges);
+        // Scan the tour once, including the unfinished job in a shadow route.
+        let mut ranges = MultiJobRanges::default();
+        collect_multi_job_spans(&route_ctx.route().tour, &mut ranges);
+        route_ctx.state_mut().set_multi_job_ranges(ranges);
     }
 
     fn accept_solution_state(&self, solution_ctx: &mut SolutionContext) {
@@ -309,5 +294,82 @@ impl FeatureState for FastServiceState {
             .iter_mut()
             .filter(|route_ctx| route_ctx.is_stale())
             .for_each(|route_ctx| self.accept_route_state(route_ctx))
+    }
+}
+
+/// Minimizes total time from first departure to last arrival for multi jobs.
+/// The insertion estimate includes the effect of a stop on jobs already in the tour.
+pub fn create_job_duration_feature(
+    name: &str,
+    transport: Arc<dyn TransportCost>,
+    activity: Arc<dyn ActivityCost>,
+) -> GenericResult<Feature> {
+    FeatureBuilder::default()
+        .with_name(name)
+        .with_state(MultiJobRangeState::default())
+        .with_objective(JobDuration { transport, activity })
+        .build()
+}
+
+struct JobDuration {
+    transport: Arc<dyn TransportCost>,
+    activity: Arc<dyn ActivityCost>,
+}
+
+impl FeatureObjective for JobDuration {
+    fn fitness(&self, solution: &InsertionContext) -> Cost {
+        solution
+            .solution
+            .routes
+            .iter()
+            .flat_map(|rc| rc.route().tour.jobs().map(|job| multi_job_duration(rc, job)))
+            .sum()
+    }
+
+    fn estimate(&self, move_ctx: &MoveContext<'_>) -> Cost {
+        let MoveContext::Activity { route_ctx, activity_ctx: ctx, .. } = move_ctx else { return 0. };
+        let route = route_ctx.route();
+        let tour = &route.tour;
+        let Some(ranges) = route_ctx.state().get_multi_job_ranges() else { return 0. };
+        if ranges.is_empty() {
+            return 0.;
+        }
+        let job = ctx.target.retrieve_job();
+        let project = |previous, a| schedule_after(route, self.activity.as_ref(), self.transport.as_ref(), previous, a);
+        let mut schedule = project((ctx.prev.place.location, ctx.prev.schedule.departure), ctx.target);
+
+        // A lone pickup has no ride yet. Each later task extends the interval already
+        // scored in the shadow, so the sum is final arrival minus first departure.
+        let mut delta = match job.as_ref().and_then(|job| ranges.get(job)).copied() {
+            Some((first, last, count)) if ctx.index >= last => {
+                schedule.arrival - if count == 1 { tour[first].schedule.departure } else { tour[last].schedule.arrival }
+            }
+            Some((first, last, count)) if ctx.index < first => {
+                (if count == 1 { tour[last].schedule.arrival } else { tour[first].schedule.departure })
+                    - schedule.departure
+            }
+            _ => 0.,
+        };
+
+        // A delay at a delivery lengthens the ride. The same delay at both ends cancels.
+        let mut location = ctx.target.place.location;
+        for (idx, a) in tour.all_activities().enumerate().skip(ctx.index + 1) {
+            schedule = project((location, schedule.departure), a);
+            if let Some(other) = a.retrieve_job()
+                && let Some(&(first, last, count)) = ranges.get(&other)
+            {
+                if idx == last && (count > 1 || Some(&other) == job.as_ref()) {
+                    delta += schedule.arrival - a.schedule.arrival;
+                }
+                if idx == first && count > 1 && Some(&other) != job.as_ref() {
+                    delta -= schedule.departure - a.schedule.departure;
+                }
+            }
+            if schedule.departure == a.schedule.departure {
+                break;
+            }
+            location = a.place.location;
+        }
+        delta
     }
 }

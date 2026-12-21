@@ -8,6 +8,34 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+### Added
+
+* Two optional steps after solving passenger problems. `--optimize-passenger-runs` exchanges complete
+  runs at empty vehicle boundaries to reduce driving or passenger charges, preserving service times.
+  `--optimize-boarding` moves early pickups closer to their requested times using downstream waits.
+  Apply these before assigning drivers or publishing pickup times.
+* The optional pragmatic objective `minimize-job-duration` scores seconds from first departure to last arrival
+  for each multi-activity job. Its insertion estimate includes time gained or lost by jobs already on the route.
+  Rust callers matching every `Objective` variant should handle `MinimizeJobDuration`.
+
+### Fixed
+
+* The pragmatic checker verifies hard vehicle skills on exported and imported assignments.
+* Ride limit checks use the configured activity cost for projected departures.
+* Multi-activity insertion compares pickup positions after evaluating subsequent activities. A locally cheaper
+  pickup could previously hide a feasible or cheaper pickup and delivery pair.
+* Regret insertion compares distinct vehicle alternatives for each job. The CLI option `--construction-job-cap`
+  also applies to regret construction.
+* `match-requested-time` scores service start and projects downstream departures with the configured activity
+  costs. Both it and `fast-service` previously counted service time twice when estimating departure.
+
+### Performance
+
+* Cache ride endpoints per route and reuse their indices across insertion estimates. Avoid copying
+  shared route state before a full refresh and growing the activity vector immediately after a copy.
+* Build the multi-job index for `fast-service` in one tour scan. Skip the final temporary route update when
+  evaluating a multi-activity insertion.
+
 ## [1.49.4] 2026-12-19
 
 ### Fixed

@@ -40,6 +40,8 @@ const OUT_RESULT_ARG_NAME: &str = "out-result";
 const GET_LOCATIONS_ARG_NAME: &str = "get-locations";
 const CONFIG_ARG_NAME: &str = "config";
 const LOG_ARG_NAME: &str = "log";
+const OPTIMIZE_RUNS_ARG_NAME: &str = "optimize-passenger-runs";
+const OPTIMIZE_BOARDING_ARG_NAME: &str = "optimize-boarding";
 const CHECK_ARG_NAME: &str = "check";
 const SEARCH_MODE_ARG_NAME: &str = "search-mode";
 const PARALLELISM_ARG_NAME: &str = "parallelism";
@@ -120,7 +122,7 @@ pub fn get_solve_app() -> Command {
         )
         .arg(
             Arg::new(CONSTRUCTION_JOB_CAP_ARG_NAME)
-                .help("Caps jobs evaluated per cheapest-insertion step during initial construction. Min is 1")
+                .help("Caps jobs evaluated per step during cheapest or regret initial construction. Min is 1")
                 .long(CONSTRUCTION_JOB_CAP_ARG_NAME)
                 .required(false)
         )
@@ -207,6 +209,18 @@ pub fn get_solve_app() -> Command {
                 .long(LOG_ARG_NAME)
                 .required(false)
                 .action(ArgAction::SetTrue)
+        )
+        .arg(
+            Arg::new(OPTIMIZE_RUNS_ARG_NAME)
+                .help("Exchange passenger runs between vehicles to reduce fees or empty driving at fixed service times")
+                .long(OPTIMIZE_RUNS_ARG_NAME)
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new(OPTIMIZE_BOARDING_ARG_NAME)
+                .help("Shift early pickups toward requested times using existing waits without delaying deliveries")
+                .long(OPTIMIZE_BOARDING_ARG_NAME)
+                .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new(CHECK_ARG_NAME)
@@ -337,9 +351,18 @@ fn solve_with_workers(
                             Some(config) => from_config_parameters(problem.clone(), init_solutions, config)?,
                             _ => from_cli_parameters(problem.clone(), environment, init_solutions, matches)?,
                         };
+                        let solver = if matches.get_flag(OPTIMIZE_RUNS_ARG_NAME) {
+                            solver.with_passenger_run_optimization()
+                        } else {
+                            solver
+                        };
 
-                        let solution = solver.solve().map_err(|err| format!("cannot find any solution: '{err}'"))?;
+                        let mut solution =
+                            solver.solve().map_err(|err| format!("cannot find any solution: '{err}'"))?;
 
+                        if matches.get_flag(OPTIMIZE_BOARDING_ARG_NAME) {
+                            processing::optimize_boarding(&problem, &mut solution);
+                        }
                         solution_writer(&problem, solution, out_buffer, geo_buffer)?;
 
                         if is_check_requested {

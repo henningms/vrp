@@ -1229,3 +1229,37 @@ fn can_check_tour_labels_of_a_job_with_one_task_on_run_scope_vehicle() {
     let error = check_sharing(&ctx).unwrap_err().to_string();
     assert!(error.contains("jobs 'a' and 's' must not share a tour"), "{error}");
 }
+
+#[test]
+fn checks_hard_vehicle_skills_on_imported_assignments() {
+    use crate::format::problem::JobSkills;
+
+    for (skills, allowed) in [
+        (vec!["lift", "training"], true),
+        (vec!["lift", "escort"], true),
+        (vec!["training"], false),
+        (vec!["lift"], false),
+        (vec!["lift", "escort", "excluded"], false),
+    ] {
+        let mut problem = create_empty_problem();
+        let mut job = create_delivery_job("rider", (1., 0.));
+        job.skills = Some(JobSkills {
+            all_of: Some(vec!["lift".into()]),
+            one_of: Some(vec![vec!["training".into(), "escort".into()]]),
+            none_of: Some(vec!["excluded".into()]),
+        });
+        problem.plan.jobs = vec![job];
+        problem.fleet = create_default_fleet();
+        problem.fleet.vehicles[0].skills = Some(skills.into_iter().map(String::from).collect());
+        let stops = vec![
+            StopBuilder::default().coordinate((0., 0.)).build_departure(),
+            StopBuilder::default().coordinate((1., 0.)).build_single("rider", "delivery"),
+            StopBuilder::default().coordinate((0., 0.)).build_arrival(),
+        ];
+        let tour = TourBuilder::default().vehicle_id("my_vehicle_1").stops(stops).build();
+        let solution = SolutionBuilder::default().tour(tour).build();
+        let core_problem = Arc::new(problem.clone().read_pragmatic().unwrap());
+        let ctx = CheckerContext::new(core_problem, problem, None, solution).unwrap();
+        assert_eq!(check_skills(&ctx).is_ok(), allowed);
+    }
+}

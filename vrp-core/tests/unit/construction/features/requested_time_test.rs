@@ -23,6 +23,7 @@ fn requested_activity(location: usize, arrival: Timestamp, window_start: Timesta
 fn objective() -> RequestedTimeObjective {
     RequestedTimeObjective {
         penalty: Arc::new(RequestedTimePenalty::default()),
+        activity: Arc::new(SimpleActivityCost::default()),
         transport: TestTransportCost::new_shared(),
     }
 }
@@ -81,7 +82,7 @@ fn can_use_default_penalty() {
 fn waiting_before_service_is_not_penalized_as_early() {
     let activity = requested_activity(1, 100.0, 200.0, 200.0);
 
-    assert_eq!(objective().calculate_activity_penalty(&activity), Some(0.0));
+    assert_eq!(objective().penalty_at_arrival(&activity, activity.schedule.arrival), 0.0);
 }
 
 #[test]
@@ -99,7 +100,7 @@ fn requested_time_penalty_survives_configurable_capacity_dimensions() {
         commute: None,
     };
 
-    assert_eq!(objective().calculate_activity_penalty(&activity), Some(1.0));
+    assert_eq!(objective().penalty_at_arrival(&activity, activity.schedule.arrival), 1.0);
 }
 
 #[test]
@@ -127,4 +128,32 @@ fn insertion_estimate_includes_requested_time_delay_to_downstream_activity() {
     // Existing service moves from t=10 to t=30, a 20-second late deviation.
     let result = objective().estimate(&move_ctx);
     assert!((result - 20.0 / 60.0).abs() < 0.001, "unexpected insertion delta: {result}");
+}
+
+#[test]
+fn estimates_service_start_and_counts_boarding_once() {
+    use crate::construction::enablers::update_route_schedule;
+
+    let mut target = requested_activity(5, 0., 20., 20.);
+    target.place.duration = 60.;
+    let existing = requested_activity(10, 10., 0., 10.);
+    let fleet = FleetBuilder::default().add_driver(test_driver()).add_vehicle(test_vehicle_with_id("v1")).build();
+    let route = RouteBuilder::default().with_vehicle(&fleet, "v1").add_activity(existing).build();
+    let mut ctx = TestInsertionContextBuilder::default()
+        .with_routes(vec![RouteContextBuilder::default().with_route(route).build()])
+        .build();
+    let objective = objective();
+    let before = objective.fitness(&ctx);
+    let route_ctx = &ctx.solution.routes[0];
+    let tour = &route_ctx.route().tour;
+    let insertion = ActivityContext { index: 0, prev: &tour[0], target: &target, next: tour.get(1) };
+    let estimate = objective.estimate(&MoveContext::activity(&ctx.solution, route_ctx, &insertion));
+
+    let route_ctx = &mut ctx.solution.routes[0];
+    route_ctx.route_mut().tour.insert_at(target, 1);
+    update_route_schedule(route_ctx, objective.activity.as_ref(), objective.transport.as_ref());
+
+    // Boarding starts on time at 20, ends at 80, and pushes the next service from 10 to 85.
+    assert_eq!(estimate, 75. / 60.);
+    assert_eq!(estimate, objective.fitness(&ctx) - before);
 }

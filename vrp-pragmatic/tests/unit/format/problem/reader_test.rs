@@ -458,3 +458,43 @@ fn can_read_capacity_layout_names_only_for_vehicle_types_with_configurations() {
     assert_eq!(get_names("minibus_1"), Some(vec![Some("all_seated".to_string()), None]));
     assert_eq!(get_names("car_1"), None);
 }
+
+#[test]
+fn job_duration_counts_from_pickup_departure_to_delivery_arrival() {
+    use vrp_core::construction::heuristics::*;
+    use vrp_core::prelude::Environment;
+
+    let problem = Problem {
+        plan: Plan {
+            jobs: vec![create_pickup_delivery_job_with_params(
+                "trip",
+                vec![1],
+                ((5., 0.), 60., vec![]),
+                ((15., 0.), 20., vec![(100, 200)]),
+            )],
+            ..create_empty_plan()
+        },
+        fleet: create_default_fleet(),
+        objectives: Some(
+            serde_json::from_str(r#"[{"type":"minimize-job-duration"},{"type":"minimize-cost"}]"#).unwrap(),
+        ),
+        ..create_empty_problem()
+    };
+    let matrix = create_matrix_from_problem(&problem);
+    let problem = Arc::new((problem, vec![matrix]).read_pragmatic().unwrap());
+    let mut ctx = InsertionContext::new(problem.clone(), Arc::new(Environment::default()));
+    let job = get_job(0, &problem.jobs);
+    let eval = EvaluationContext {
+        goal: &problem.goal,
+        job: &job,
+        leg_selection: &LegSelection::Exhaustive,
+        result_selector: &BestResultSelector::default(),
+    };
+    let route = ctx.solution.registry.next_route().next().unwrap();
+    let result =
+        eval_job_insertion_in_route(&ctx, &eval, route, InsertionPosition::Any, InsertionResult::make_failure());
+    let success: InsertionSuccess = result.try_into().unwrap();
+    assert_eq!(success.cost[0], 10.);
+    apply_insertion_success(&mut ctx, success);
+    assert_eq!(problem.goal.fitness(&ctx).next(), Some(10.));
+}

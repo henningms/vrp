@@ -886,6 +886,9 @@ pub enum Objective {
     /// An objective to prefer jobs to be served as soon as possible.
     FastService,
 
+    /// Minimizes the seconds between first departure and last arrival, summed over multi jobs.
+    MinimizeJobDuration,
+
     /// Minimizes seconds of missing margin before each rider's delivery window closes.
     #[serde(rename_all = "camelCase")]
     MinimizeDeliveryMarginShortfall {

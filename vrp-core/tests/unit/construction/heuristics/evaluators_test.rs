@@ -400,6 +400,96 @@ mod multi {
     }
 
     #[test]
+    fn only_refreshes_shadow_state_for_unfinished_multi_jobs() {
+        use crate::models::FeatureState;
+
+        struct CountRefreshes(Arc<AtomicUsize>);
+        impl FeatureState for CountRefreshes {
+            fn accept_insertion(&self, _: &mut SolutionContext, _: usize, _: &Job) {}
+            fn accept_solution_state(&self, _: &mut SolutionContext) {}
+            fn accept_route_state(&self, route: &mut RouteContext) {
+                if route.route().tour.has_jobs() {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let count = Arc::new(AtomicUsize::default());
+        let feature =
+            FeatureBuilder::default().with_name("count").with_state(CountRefreshes(count.clone())).build().unwrap();
+        let goal = TestGoalContextBuilder::with_transport_feature().add_feature(feature).build();
+        let ctx = create_test_insertion_ctx_with_goal(goal);
+        let route = &ctx.solution.routes[0];
+        let job = Job::Multi(test_multi_job_with_locations(vec![vec![Some(2)], vec![Some(4)], vec![Some(6)]]));
+        let eval = EvaluationContext {
+            goal: &ctx.problem.goal,
+            job: &job,
+            leg_selection: &LegSelection::Exhaustive,
+            result_selector: &BestResultSelector::default(),
+        };
+        let result =
+            eval_job_insertion_in_route(&ctx, &eval, route, InsertionPosition::Any, InsertionResult::make_failure());
+
+        assert_activities(result.try_into().unwrap(), vec![(0, 2), (1, 4), (2, 6)]);
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert!(!route.route().tour.has_jobs());
+    }
+
+    #[test]
+    fn considers_earlier_pickup_when_cheapest_pickup_misses_delivery() {
+        use crate::construction::features::TransportFeatureBuilder;
+
+        struct PreferLater;
+        impl FeatureObjective for PreferLater {
+            fn fitness(&self, _: &InsertionContext) -> Cost {
+                0.
+            }
+            fn estimate(&self, ctx: &MoveContext<'_>) -> Cost {
+                match ctx {
+                    MoveContext::Activity { activity_ctx, .. } => 10. - activity_ctx.index as Cost,
+                    _ => 0.,
+                }
+            }
+        }
+
+        let preference = FeatureBuilder::default().with_name("later").with_objective(PreferLater).build().unwrap();
+        let transport = TransportFeatureBuilder::new("transport")
+            .set_transport_cost(TestTransportCost::new_shared())
+            .set_activity_cost(TestActivityCost::new_shared())
+            .build_minimize_cost()
+            .unwrap();
+        let goal = TestGoalContextBuilder::empty().add_features(vec![preference, transport]).build();
+        let mut ctx = create_test_insertion_ctx_with_goal(goal);
+        let route = &mut ctx.solution.routes[0];
+        route
+            .route_mut()
+            .tour
+            .insert_last(ActivityBuilder::with_location_and_tw(10, TimeWindow::new(100., 200.)).build());
+        ctx.problem.goal.accept_route_state(route);
+        let job = Job::Multi(test_multi_with_id(
+            "rider",
+            vec![
+                TestSingleBuilder::default().location(Some(15)).build_shared(),
+                TestSingleBuilder::default().location(Some(25)).times(vec![TimeWindow::new(0., 30.)]).build_shared(),
+            ],
+        ));
+        let eval = EvaluationContext {
+            goal: &ctx.problem.goal,
+            job: &job,
+            leg_selection: &LegSelection::Exhaustive,
+            result_selector: &BestResultSelector::default(),
+        };
+        let result = eval_job_insertion_in_route(
+            &ctx,
+            &eval,
+            &ctx.solution.routes[0],
+            InsertionPosition::Any,
+            InsertionResult::make_failure(),
+        );
+        assert_activities(result.try_into().unwrap(), vec![(0, 15), (1, 25)]);
+    }
+
+    #[test]
     fn can_reuse_route_costs_for_multi_job() {
         let mut insertion_ctx = create_test_insertion_ctx();
         let route_ctx = insertion_ctx.solution.routes.first_mut().unwrap();

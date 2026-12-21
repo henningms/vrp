@@ -5,7 +5,7 @@
 mod requested_time_test;
 
 use super::*;
-use crate::construction::enablers::calculate_travel;
+use crate::construction::enablers::estimate_schedule_delta;
 use crate::models::problem::TransportCost;
 use crate::models::solution::Activity;
 use std::collections::HashMap;
@@ -66,14 +66,25 @@ pub fn create_requested_time_feature(
     penalty: RequestedTimePenalty,
     transport: Arc<dyn TransportCost>,
 ) -> GenericResult<Feature> {
+    create_requested_time_feature_with_activity(name, penalty, transport, Arc::new(SimpleActivityCost::default()))
+}
+
+/// Creates a requested-time objective that projects departures with the route's activity costs.
+pub fn create_requested_time_feature_with_activity(
+    name: &str,
+    penalty: RequestedTimePenalty,
+    transport: Arc<dyn TransportCost>,
+    activity: Arc<dyn ActivityCost>,
+) -> GenericResult<Feature> {
     FeatureBuilder::default()
         .with_name(name)
-        .with_objective(RequestedTimeObjective { penalty: Arc::new(penalty), transport })
+        .with_objective(RequestedTimeObjective { penalty: Arc::new(penalty), transport, activity })
         .build()
 }
 
 struct RequestedTimeObjective {
     penalty: Arc<RequestedTimePenalty>,
+    activity: Arc<dyn ActivityCost>,
     transport: Arc<dyn TransportCost>,
 }
 
@@ -84,68 +95,37 @@ impl FeatureObjective for RequestedTimeObjective {
             .routes
             .iter()
             .flat_map(|route_ctx| {
-                route_ctx.route().tour.all_activities().filter_map(|activity| self.calculate_activity_penalty(activity))
+                route_ctx
+                    .route()
+                    .tour
+                    .all_activities()
+                    .map(|activity| self.penalty_at_arrival(activity, activity.schedule.arrival))
             })
             .sum()
     }
 
     fn estimate(&self, move_ctx: &MoveContext<'_>) -> Cost {
-        match move_ctx {
-            MoveContext::Route { .. } => Cost::default(),
-            MoveContext::Activity { route_ctx, activity_ctx, .. } => {
-                let (_, (prev_to_tar_dur, _)) = calculate_travel(route_ctx, activity_ctx, self.transport.as_ref());
-                let target = activity_ctx.target;
-                let target_arrival = activity_ctx.prev.schedule.departure + prev_to_tar_dur;
-                let target_service_start = target_arrival.max(target.place.time.start);
-                let mut delta = self
-                    .calculate_activity_penalty_with_service_start(target, target_service_start)
-                    .unwrap_or_default();
-
-                // An insertion can delay every downstream requested-time activity.
-                // Include that full delta instead of scoring only the new target.
-                let route = route_ctx.route();
-                let mut location = target.place.location;
-                let mut departure = target_service_start + target.place.duration;
-                for idx in activity_ctx.index + 1..route.tour.total() {
-                    let Some(activity) = route.tour.get(idx) else { continue };
-                    delta -= self.calculate_activity_penalty(activity).unwrap_or_default();
-                    let arrival = departure
-                        + self.transport.duration(
-                            route,
-                            location,
-                            activity.place.location,
-                            crate::models::problem::TravelTime::Departure(departure),
-                        );
-                    let service_start = arrival.max(activity.place.time.start);
-                    delta +=
-                        self.calculate_activity_penalty_with_service_start(activity, service_start).unwrap_or_default();
-                    departure = service_start + activity.place.duration;
-                    location = activity.place.location;
-                }
-
-                delta
-            }
-        }
+        let MoveContext::Activity { route_ctx, activity_ctx, .. } = move_ctx else { return 0. };
+        estimate_schedule_delta(
+            route_ctx.route(),
+            activity_ctx,
+            self.activity.as_ref(),
+            self.transport.as_ref(),
+            |a, arrival| self.penalty_at_arrival(a, arrival),
+        )
     }
 }
 
 impl RequestedTimeObjective {
-    /// Calculates penalty for an activity using its scheduled service-start time.
-    fn calculate_activity_penalty(&self, activity: &Activity) -> Option<Cost> {
-        let service_start = activity.schedule.arrival.max(activity.place.time.start);
-        self.calculate_activity_penalty_with_service_start(activity, service_start)
-    }
-
-    /// Calculates penalty for an activity with a given service-start time.
-    fn calculate_activity_penalty_with_service_start(
-        &self,
-        activity: &Activity,
-        service_start: Timestamp,
-    ) -> Option<Cost> {
-        let single = activity.job.as_ref()?;
-        let requested_times = single.dimens.get_job_requested_times()?;
-        let requested_time = requested_times.get(&activity.place.idx)?;
-
-        Some(self.penalty.calculate_penalty(service_start, *requested_time))
+    fn penalty_at_arrival(&self, activity: &Activity, arrival: Timestamp) -> Cost {
+        let Some(requested) = activity
+            .job
+            .as_ref()
+            .and_then(|single| single.dimens.get_job_requested_times())
+            .and_then(|times| times.get(&activity.place.idx))
+        else {
+            return 0.;
+        };
+        self.penalty.calculate_penalty(arrival.max(activity.place.time.start), *requested)
     }
 }

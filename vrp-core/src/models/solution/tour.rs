@@ -79,9 +79,21 @@ impl Tour {
         assert!(!self.data.activities.is_empty());
 
         let job = activity.retrieve_job().unwrap();
-        let data = Arc::make_mut(&mut self.data);
-        data.jobs.insert(job);
-        data.activities.insert(index, activity);
+        if let Some(data) = Arc::get_mut(&mut self.data) {
+            data.jobs.insert(job);
+            data.activities.insert(index, activity);
+        } else {
+            // Inserting into a shadow route is usually its first write. Copy
+            // directly into the final positions, leaving space for the new stop.
+            let (before, after) = self.data.activities.split_at(index);
+            let mut activities = Vec::with_capacity(self.data.activities.len() + 1);
+            activities.extend_from_slice(before);
+            activities.push(activity);
+            activities.extend_from_slice(after);
+            let mut jobs = self.data.jobs.clone();
+            jobs.insert(job);
+            self.data = Arc::new(TourData { activities, jobs });
+        }
 
         self
     }

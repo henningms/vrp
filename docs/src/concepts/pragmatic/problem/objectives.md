@@ -44,9 +44,19 @@ constraints such as time windows. The objective has the following optional param
   job does not meet. Unassigned jobs are not counted, so keep it after `minimize-unassigned`
 * `maximize-tours`: maximizes total amount of tours present in solution
 * `minimize-arrival-time`: prefers solutions where work is finished earlier
-* `fast-service`: prefers solutions when jobs are served early in tours. A job with one activity counts the time from
-  the start of its tour (or of its last reload) to the job; a job with several activities, e.g. a pickup and a
-  delivery, counts the time between its first and its last activity
+* `fast-service` favors early service during insertion. A delivery counts time from the start of its tour or last
+  reload until departure. A pickup counts time from departure to the end of the tour or next reload. A job with
+  several activities counts seconds from the first departure to the last arrival in the completed solution.
+* `minimize-job-duration` sums seconds from the first departure to the last arrival of each multi-activity job.
+  When inserting a stop, the solver also estimates how it changes this interval for jobs already on the route.
+  Single-activity jobs contribute zero themselves. Waiting at the final stop and its service are excluded.
+  All tasks, including companions marked `outsideRideLimit`, determine the endpoints. Each job counts once,
+  regardless of passenger count. The separate `maxRideDuration` constraint still applies.
+
+  For a pickup and delivery, leaving the pickup at 08:10 and reaching the delivery at 08:30 costs 1,200 seconds,
+  even if delivery service starts at 08:35. To charge five units per minute, use weight `0.08333333333333333`
+  in a weighted sum. Choose one of `fast-service` and `minimize-job-duration` to avoid counting the same interval
+  twice. Keep `minimize-unassigned` at higher priority.
 * `minimize-delivery-margin-shortfall` adds one unit per second that a rider's delivery service starts inside the
   target margin before its selected window closes. Set `targetMargin` in seconds, for example `300` for five minutes.
   Each pickup-delivery job's own delivery contributes once. Companion activities marked `outsideRideLimit` are skipped.

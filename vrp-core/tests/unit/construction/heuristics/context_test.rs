@@ -224,3 +224,16 @@ fn can_copy_sliced_registry_with_only_retained_actors_available() {
     assert!(registry.resources().available().any(|actor| actor == retained));
     assert!(registry.resources().all().all(|actor| actor != excluded));
 }
+
+#[test]
+fn rebuilding_shared_state_preserves_the_original() {
+    let mut original = RouteContextBuilder::default().build();
+    original.state_mut().set_tour_state::<i8, _>(42);
+    let mut copy = original.deep_copy();
+    copy.clear_state();
+    assert_eq!(copy.state().get_tour_state::<i8, i32>(), None);
+    assert_eq!(original.state().get_tour_state::<i8, i32>(), Some(&42));
+    copy.state_mut().set_tour_state::<i8, _>(7);
+    copy.clear_state();
+    assert_eq!(copy.state().get_tour_state::<i8, i32>(), None);
+}

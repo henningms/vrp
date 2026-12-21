@@ -224,7 +224,8 @@ fn eval_multi(
                     // 2. analyze inner jobs
                     let sq_res = services
                         .iter()
-                        .try_fold(out.next(), |in1, service| {
+                        .enumerate()
+                        .try_fold(out.next(), |in1, (service_idx, service)| {
                             if in1.violation.is_some() {
                                 return ControlFlow::Break(in1);
                             }
@@ -234,7 +235,9 @@ fn eval_multi(
                                 eval_ctx,
                                 solution_ctx,
                                 shadow.route_ctx(),
-                                None,
+                                // The outer loop visits start legs. Evaluate the rest of the job
+                                // before discarding a start in favor of a cheaper first activity.
+                                (service_idx == 0).then_some(in1.next_index),
                                 service,
                                 &mut activity,
                                 Default::default(),
@@ -243,7 +246,11 @@ fn eval_multi(
 
                             if let Some(place) = srv_res.place {
                                 activity.place = place;
-                                let activity = shadow.insert(activity, srv_res.index);
+                                // Only the next service reads the shadow. The completed candidate
+                                // is returned as activities and applied to the real route separately.
+                                if service_idx + 1 < services.len() {
+                                    shadow.insert(&activity, srv_res.index);
+                                }
                                 let activities = concat_activities(in1.activities, (activity, srv_res.index));
                                 return MultiContext::success(
                                     in1.cost.unwrap_or_else(|| route_costs.clone()) + srv_res.cost.unwrap_or_default(),
@@ -548,7 +555,7 @@ impl<'a> ShadowContext<'a> {
         }
     }
 
-    fn insert(&mut self, activity: Activity, index: usize) -> Activity {
+    fn insert(&mut self, activity: &Activity, index: usize) {
         if let Either::Left(route_ctx) = &self.ctx {
             self.ctx = Either::Right(route_ctx.deep_copy());
         }
@@ -557,8 +564,6 @@ impl<'a> ShadowContext<'a> {
             route_ctx.route_mut().tour.insert_at(activity.deep_copy(), index + 1);
             self.goal.accept_route_state(route_ctx);
         }
-
-        activity
     }
 
     fn restore(&mut self, original: &'a RouteContext) {

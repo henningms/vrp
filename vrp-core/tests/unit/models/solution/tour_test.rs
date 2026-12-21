@@ -235,3 +235,21 @@ fn can_modify_deep_copy_independently() {
     assert_eq!(copy.job_count(), 1);
     assert_eq!(copy.start().unwrap().place.location, 42);
 }
+
+#[test]
+fn inserts_into_a_shared_tour_without_changing_the_original() {
+    let tour = get_test_tour();
+    for idx in 1..tour.total() {
+        let mut copy = tour.deep_copy();
+        let new = ActivityBuilder::with_location(99).build();
+        let job = new.retrieve_job().unwrap();
+        copy.insert_at(new, idx);
+        assert_eq!(copy.job_count(), 3);
+        assert!(copy.has_job(&job));
+        assert!(!tour.has_job(&job));
+        assert_eq!(copy[idx].place.location, 99);
+        for (pos, activity) in tour.all_activities().enumerate() {
+            assert_eq!(copy[pos + usize::from(pos >= idx)].retrieve_job(), activity.retrieve_job());
+        }
+    }
+}

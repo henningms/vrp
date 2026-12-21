@@ -77,10 +77,11 @@ pub(super) fn create_goal_context(
     }
 
     if props.has_max_ride_duration {
-        features.push(create_max_ride_duration_feature(
+        features.push(create_max_ride_duration_feature_with_activity(
             "max_ride_duration",
             MAX_RIDE_DURATION_CONSTRAINT_CODE,
             blocks.transport.clone(),
+            blocks.activity.clone(),
         )?)
     }
 
@@ -238,6 +239,9 @@ fn get_objective_feature_layer(
         }
         Objective::TourOrder => create_tour_order_soft_feature("tour_order", get_tour_order_fn()),
         Objective::FastService => get_fast_service_feature("fast_service", blocks),
+        Objective::MinimizeJobDuration => {
+            create_job_duration_feature("job_duration", blocks.transport.clone(), blocks.activity.clone())
+        }
         Objective::MinimizeDeliveryMarginShortfall { target_margin } => create_delivery_margin_feature(
             "delivery_margin_shortfall",
             *target_margin,
@@ -246,7 +250,12 @@ fn get_objective_feature_layer(
         ),
         Objective::MatchRequestedTime { early_penalty, late_penalty } => {
             let penalty = RequestedTimePenalty::new(early_penalty.unwrap_or(1.0), late_penalty.unwrap_or(1.0));
-            create_requested_time_feature("match_requested_time", penalty, blocks.transport.clone())
+            create_requested_time_feature_with_activity(
+                "match_requested_time",
+                penalty,
+                blocks.transport.clone(),
+                blocks.activity.clone(),
+            )
         }
         Objective::HierarchicalAreas { levels } => get_hierarchical_areas_feature(blocks, *levels),
         Objective::MultiObjective { objectives, strategy: composition_type } => {

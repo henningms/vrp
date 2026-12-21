@@ -335,6 +335,19 @@ impl RouteContext {
         Arc::make_mut(&mut self.state)
     }
 
+    /// Start a full state rebuild without cloning the entries of a shared route
+    /// only to drop them immediately. A private state can reuse its allocation.
+    pub(crate) fn clear_state(&mut self) {
+        self.mark_stale(true);
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.clear();
+        } else {
+            self.state = Arc::new(RouteState {
+                index: HashMap::with_capacity_and_hasher(self.state.index.len(), Default::default()),
+            });
+        }
+    }
+
     /// Returns true if context is stale. Context is marked stale when it is accessed by `mut`
     /// methods. A general motivation of the flag is to avoid recalculating non-changed states.
     pub fn is_stale(&self) -> bool {

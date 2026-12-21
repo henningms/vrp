@@ -742,3 +742,44 @@ fn the_ride_limit_still_holds_between_the_stops_that_count() {
 
     assert!(insertion_ctx.solution.unassigned.contains_key(&job));
 }
+
+#[test]
+fn cached_rides_use_the_configured_activity_cost_on_an_unrelated_insertion() {
+    use crate::helpers::models::solution::{ActivityBuilder, test_actor};
+    use std::ops::ControlFlow;
+
+    struct BoardingDelay;
+    impl ActivityCost for BoardingDelay {
+        fn estimate_departure(&self, _: &Route, a: &Activity, arrival: Timestamp) -> ControlFlow<Timestamp, Timestamp> {
+            let delay = if a.place.location == 15 { 60. } else { 0. };
+            ControlFlow::Continue(arrival.max(a.place.time.start) + a.place.duration + delay)
+        }
+        fn estimate_arrival(&self, _: &Route, a: &Activity, departure: Timestamp) -> ControlFlow<Timestamp, Timestamp> {
+            let delay = if a.place.location == 15 { 60. } else { 0. };
+            ControlFlow::Continue(departure - a.place.duration - delay)
+        }
+    }
+
+    let transport = ScaledTransportCost::new_shared(1.);
+    let simple = create_max_ride_duration_feature("simple", MAX_RIDE_DURATION_CODE, transport.clone()).unwrap();
+    let delayed = create_max_ride_duration_feature_with_activity(
+        "delayed",
+        MAX_RIDE_DURATION_CODE,
+        transport,
+        Arc::new(BoardingDelay),
+    )
+    .unwrap();
+    let mut rc = RouteContext::new(test_actor());
+    let multi = create_configurable_pudo_multi_job(40.);
+    rc.route_mut().tour.insert_last(create_pickup_activity(10, 100., multi.jobs[0].clone()));
+    rc.route_mut().tour.insert_last(create_delivery_activity(20, multi.jobs[1].clone()));
+    delayed.state.as_ref().unwrap().accept_route_state(&mut rc);
+    rc.mark_stale(false);
+    let target = ActivityBuilder::with_location(15).build();
+    let tour = &rc.route().tour;
+    let activity = ActivityContext { index: 1, prev: &tour[1], target: &target, next: tour.get(2) };
+    let ctx = TestInsertionContextBuilder::default().build();
+    let movement = MoveContext::activity(&ctx.solution, &rc, &activity);
+    assert!(simple.constraint.unwrap().evaluate(&movement).is_none());
+    assert_eq!(delayed.constraint.unwrap().evaluate(&movement).unwrap().code, MAX_RIDE_DURATION_CODE);
+}
