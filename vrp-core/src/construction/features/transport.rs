@@ -484,19 +484,23 @@ impl CostObjective {
         let (Some(start), Some(end)) = (tour.start(), tour.end()) else { return Cost::default() };
         let departure = prev.schedule.departure;
 
-        let (mut distance_change, mut departure_at_last) = self.travel_leg(route_ctx, prev, target, departure);
+        let (mut distance_change, arrival_at_target, mut departure_at_last) =
+            self.travel_leg(route_ctx, prev, target, departure);
+        let mut arrival_at_next = None;
         if let Some(next) = next {
-            let (distance, departure) = self.travel_leg(route_ctx, target, next, departure_at_last);
+            let (distance, arrival, departure) = self.travel_leg(route_ctx, target, next, departure_at_last);
             distance_change += distance;
             departure_at_last = departure;
+            arrival_at_next = Some(arrival);
         }
+        let inserted = InsertedActivity::new(activity_ctx, arrival_at_target, arrival_at_next);
 
         let (tour_duration, duration_change) = match next {
             // an empty tour costs nothing yet, also when its end is away from its start
             _ if !tour.has_jobs() => (0., departure_at_last - start.schedule.departure),
             None => (end.schedule.departure - start.schedule.departure, departure_at_last - departure),
             Some(next) => {
-                let (distance, departure_at_next) = self.travel_leg(route_ctx, prev, next, departure);
+                let (distance, _, departure_at_next) = self.travel_leg(route_ctx, prev, next, departure);
                 distance_change -= distance;
 
                 let shift = departure_at_last - departure_at_next;
@@ -510,30 +514,38 @@ impl CostObjective {
             }
         };
 
+        // the vehicle pays for the tour less the waiting which leaving later removes, before and after
+        let removable_change = if tour.has_jobs() {
+            estimate_removable_waiting(route_ctx, &inserted) - get_route_removable_waiting(route_ctx)
+        } else {
+            estimate_removable_waiting(route_ctx, &inserted)
+        };
+        let tour_duration = if tour.has_jobs() { tour_duration - get_route_removable_waiting(route_ctx) } else { 0. };
+
         let actor = route_ctx.route().actor.as_ref();
         let (vehicle_costs, driver_costs) = (&actor.vehicle.costs, &actor.driver.costs);
 
         distance_change * (vehicle_costs.per_distance + driver_costs.per_distance)
             + duration_change * driver_costs.per_tour_duration()
-            + estimate_paid_duration_change(free_duration, tour_duration, duration_change)
+            + estimate_paid_duration_change(free_duration, tour_duration, duration_change - removable_change)
                 * vehicle_costs.per_tour_duration()
     }
 
-    /// Returns the distance from the start to the end activity and the departure from the latter.
+    /// Returns the distance from the start to the end activity, the arrival at the latter and the departure from it.
     fn travel_leg(
         &self,
         route_ctx: &RouteContext,
         start: &Activity,
         end: &Activity,
         time: Timestamp,
-    ) -> (Distance, Timestamp) {
+    ) -> (Distance, Timestamp, Timestamp) {
         let route = route_ctx.route();
         let (from, to, travel_time) = (start.place.location, end.place.location, TravelTime::Departure(time));
 
         let arrival = time + self.transport.duration(route, from, to, travel_time);
         let departure = self.activity.estimate_departure(route, end, arrival).unwrap_value();
 
-        (self.transport.distance(route, from, to, travel_time), departure)
+        (self.transport.distance(route, from, to, travel_time), arrival, departure)
     }
 
     fn analyze_route_leg(

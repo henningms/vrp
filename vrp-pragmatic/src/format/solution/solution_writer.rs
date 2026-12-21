@@ -7,7 +7,8 @@ use crate::format::solution::activity_matcher::get_job_tag;
 use crate::format::solution::model::Timing;
 use crate::format::solution::*;
 use vrp_core::construction::enablers::{
-    ReservedTimesIndex, count_tour_passengers, count_tour_runs, get_paid_duration, get_route_intervals,
+    ReservedTimesIndex, count_tour_passengers, count_tour_runs, get_paid_duration, get_removable_waiting,
+    get_route_intervals,
 };
 use vrp_core::construction::features::{JobDemandDimension, VehicleCapacityDimension};
 use vrp_core::construction::heuristics::UnassignmentInfo;
@@ -337,7 +338,7 @@ fn create_tour(
 
     if vehicle.dimens.get_vehicle_free_duration().is_some() {
         // NOTE the paid part depends on the duration of the whole tour, so it is not a sum over activities
-        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route, &tour));
+        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route, &tour) - get_removable_waiting(route));
         tour.statistic.cost = with_tour_fees(distance_cost + paid_duration * vehicle.costs.per_driving_time);
     }
 

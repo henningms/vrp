@@ -44,8 +44,9 @@ A vehicle types are defined by `fleet.vehicles` property and their schema has th
       pays a minimum number of hours and an hourly rate beyond them. A tour then costs `time` only for the part of its
       duration above `freeDuration`, so adding a job to a tour which stays within it costs no time, and a job which
       takes the tour past it pays for the part beyond. The tour duration runs from the departure to the end of the
-      tour, waiting and breaks included, so a later departure (see `start.latest`) shortens it. Each shift's tour is
-      counted on its own. Together with `fixed`, a tour costs the fixed amount plus `time` for the duration beyond
+      tour, waiting and breaks included, but not the waiting which leaving later removes: a tour is charged as if it
+      left as late as its jobs' time windows and `start.latest` allow, as the reported schedule does. Each shift's
+      tour is counted on its own. Together with `fixed`, a tour costs the fixed amount plus `time` for the duration beyond
       `freeDuration`; `distance` and the other costs are charged as usual. It is a part of the `minimize-cost`
       objective and of the reported cost. It must not be negative, and `0` or no `freeDuration` charges the whole
       duration

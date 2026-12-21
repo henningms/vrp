@@ -1096,11 +1096,12 @@ mod free_duration {
         charges_time_above_free_duration_impl(free_duration, expected_paid);
     }}
 
+    // the waiting until 40 is paid only without a free duration, as leaving later removes it
     charges_time_above_free_duration! {
         case01_absent: (None, 65.),
         case02_longer_than_tour: (Some(100.), 0.),
-        case03_as_long_as_tour: (Some(65.), 0.),
-        case04_shorter_than_tour: (Some(50.), 15.),
+        case03_as_long_as_tour: (Some(45.), 0.),
+        case04_shorter_than_tour: (Some(30.), 15.),
     }
 
     fn charges_time_above_free_duration_impl(free_duration: Option<Duration>, expected_paid: Duration) {
@@ -1152,6 +1153,14 @@ mod free_duration {
         case07_waits_at_target: (true, vec![any_time(10), any_time(20)], activity(15, (60., 1000.))),
         case08_open_end: (false, vec![any_time(10), any_time(20)], any_time(30)),
         case09_open_end_with_waiting: (false, vec![any_time(10), activity(20, (45., 1000.))], any_time(30)),
+        case10_leading_waiting: (true, vec![activity(10, (100., 1000.)), any_time(20)], any_time(30)),
+        case11_leading_waiting_at_target:
+            (true, vec![activity(10, (100., 120.)), any_time(20)], activity(15, (50., 1000.))),
+        case12_leading_waiting_bound_by_window:
+            (true, vec![activity(10, (100., 105.)), activity(20, (200., 1000.))], any_time(30)),
+        case13_detour_takes_leading_waiting:
+            (true, vec![activity(10, (30., 1000.)), activity(20, (100., 110.))], any_time(30)),
+        case14_open_end_leading_waiting: (false, vec![activity(10, (100., 1000.))], activity(20, (150., 160.))),
     }
 
     fn estimate_is_the_change_of_the_total_cost_impl(has_end: bool, activities: Vec<Activity>, target: Activity) {
@@ -1192,24 +1201,34 @@ mod free_duration {
     }
 
     #[test]
-    fn later_departure_shortens_the_paid_time() {
+    fn estimates_first_insertion_from_the_latest_departure() {
+        let route_ctx = create_route(Tour { free_duration: Some(20.), has_end: true, activities: vec![] });
+        let target = activity(10, (100., 1000.));
+
+        assert_eq!(estimate(&route_ctx, &target, 0), estimate(&route_ctx, &any_time(10), 0));
+        assert_eq!(estimate(&route_ctx, &target, 0), 20. * PER_DISTANCE + 5. * PER_TIME);
+    }
+
+    #[test]
+    fn departure_does_not_change_the_paid_time() {
         let mut route_ctx = create_route(Tour {
             free_duration: Some(30.),
             has_end: true,
             activities: vec![activity(20, (300., 400.)), any_time(20)],
         });
         let (activity, transport) = (TestActivityCost::default(), TestTransportCost::default());
-        let cost_with = |paid: Duration| FIXED + 40. * PER_DISTANCE + paid * PER_TIME;
-        assert_eq!(fitness_of(&route_ctx), cost_with(330. - 30.));
+        let cost = FIXED + 40. * PER_DISTANCE + (50. - 30.) * PER_TIME;
+        assert_eq!(route_ctx.state().get_total_duration().copied(), Some(330.));
+        assert_eq!(fitness_of(&route_ctx), cost);
 
         advance_departure_time(&mut route_ctx, &activity, &transport, true);
         assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, 280.);
-        assert_eq!(fitness_of(&route_ctx), cost_with(50. - 30.));
+        assert_eq!(fitness_of(&route_ctx), cost);
 
         // it leaves as much earlier as it could arrive later
         recede_departure_time(&mut route_ctx, &activity, &transport);
         assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, 180.);
-        assert_eq!(fitness_of(&route_ctx), cost_with(150. - 30.));
+        assert_eq!(fitness_of(&route_ctx), cost);
     }
 
     #[test]

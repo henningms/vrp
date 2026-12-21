@@ -343,3 +343,24 @@ fn keeps_required_break_and_time_windows_when_leaving_later() {
     assert_eq!(activities.iter().filter(|activity| activity.activity_type == "break").count(), 1);
     assert_eq!(solution.statistic.cost, objective_cost);
 }
+
+#[test]
+fn does_not_pay_for_waiting_which_leaving_later_removes() {
+    // the shift opens at 0 and the jobs at 100: leaving at 90, the tour takes 60, 30 of them paid, so 40 in all
+    let jobs = [10., 20., 30.]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, location)| {
+            create_delivery_job_with_times(&format!("job{idx}"), (location, 0.), vec![(100, 140)], 0.)
+        })
+        .collect();
+    let vehicles = vec![create_hourly_vehicle("hourly", 10., Some(30.)), create_per_tour_vehicle("per_tour", 60.)];
+
+    let solution = solve(create_problem(jobs, vehicles));
+
+    assert!(solution.unassigned.is_none());
+    assert_eq!(solution.tours.len(), 1);
+    assert_eq!(solution.tours[0].vehicle_id, "hourly_1");
+    assert_eq!(solution.tours[0].statistic.duration, 60);
+    assert_eq!(solution.statistic.cost, 40.);
+}

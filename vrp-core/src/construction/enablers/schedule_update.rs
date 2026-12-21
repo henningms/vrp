@@ -1,3 +1,4 @@
+use crate::construction::enablers::update_route_departure_slack;
 use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::OP_START_MSG;
 use crate::models::common::{Cost, Distance, Duration, Location, Schedule, Timestamp};
@@ -40,6 +41,7 @@ pub fn update_route_schedule(route_ctx: &mut RouteContext, activity: &dyn Activi
     update_schedules(route_ctx, activity, transport);
     update_states(route_ctx, activity, transport);
     update_statistics(route_ctx, transport);
+    update_route_departure_slack(route_ctx);
 }
 
 /// Updates route departure to the new one.

@@ -3,7 +3,8 @@
 mod context_test;
 
 use crate::construction::enablers::{
-    TotalDistanceTourState, TotalDurationTourState, get_paid_duration, get_route_passenger_cost, get_route_run_cost,
+    TotalDistanceTourState, TotalDurationTourState, get_paid_duration, get_route_passenger_cost,
+    get_route_removable_waiting, get_route_run_cost,
 };
 use crate::construction::heuristics::factories::*;
 use crate::models::GoalContext;
@@ -93,8 +94,13 @@ impl InsertionContext {
             let duration = route_ctx.state.get_total_duration();
 
             distance.zip(duration).map(|(&distance, &duration)| {
+                let paid_duration = if actor.vehicle.dimens.get_vehicle_free_duration().is_some() {
+                    get_paid_duration(&actor.vehicle, duration - get_route_removable_waiting(route_ctx))
+                } else {
+                    duration
+                };
                 let cost = acc
-                    + get_cost(&actor.vehicle.costs, distance, get_paid_duration(&actor.vehicle, duration))
+                    + get_cost(&actor.vehicle.costs, distance, paid_duration)
                     + get_cost(&actor.driver.costs, distance, duration);
                 let cost = get_route_run_cost(route_ctx).map_or(cost, |run_cost| cost + run_cost);
                 get_route_passenger_cost(route_ctx).map_or(cost, |passenger_cost| cost + passenger_cost)
