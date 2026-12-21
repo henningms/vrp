@@ -16,6 +16,8 @@ fn create_hourly_vehicle(type_id: &str, fixed: f64, free_duration: Option<f64>) 
         vehicle_ids: vec![format!("{type_id}_1")],
         costs: VehicleCosts {
             fixed: Some(fixed),
+            // keeps the costs exact: the tests' locations and time windows leave one shortest order of the stops,
+            // which a real problem needs a distance cost for, see the docs
             distance: 0.,
             time: 1.,
             free_duration,
