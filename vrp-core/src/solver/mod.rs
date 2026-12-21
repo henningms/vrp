@@ -228,6 +228,7 @@ impl InitialOperator for RecreateInitialOperator {
 /// Solves a Vehicle Routing Problem and returns a _(solution, its cost)_ pair in case of success
 /// or error description, if solution cannot be found.
 pub struct Solver {
+    optimize_passenger_runs: bool,
     problem: Arc<Problem>,
     config: EvolutionConfig<RefinementContext, GoalContext, InsertionContext>,
 }
@@ -238,7 +239,13 @@ impl Solver {
         problem: Arc<Problem>,
         config: EvolutionConfig<RefinementContext, GoalContext, InsertionContext>,
     ) -> Self {
-        Self { problem, config }
+        Self { problem, config, optimize_passenger_runs: false }
+    }
+
+    /// Enable exchanging runs between empty vehicles after the search, before returning the solution.
+    pub fn with_passenger_run_optimization(mut self) -> Self {
+        self.optimize_passenger_runs = true;
+        self
     }
 
     /// Solves a Vehicle Routing Problem and returns a feasible solution in case of success
@@ -253,9 +260,12 @@ impl Solver {
         let (mut solutions, metrics) = EvolutionSimulator::new(self.config)?.run()?;
 
         // NOTE select the first best individual from population
-        let insertion_ctx = if solutions.is_empty() { None } else { solutions.drain(0..1).next() }
+        let mut insertion_ctx = if solutions.is_empty() { None } else { solutions.drain(0..1).next() }
             .ok_or_else(|| "cannot find any solution".to_string())?;
 
+        if self.optimize_passenger_runs {
+            processing::optimize_passenger_runs(&mut insertion_ctx);
+        }
         let solution = (insertion_ctx, metrics).into();
 
         Ok(solution)

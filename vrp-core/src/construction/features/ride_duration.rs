@@ -1,6 +1,6 @@
 //! Provides a constraint to limit the ride duration for pickup-delivery jobs.
 //!
-//! This feature ensures that the time between a pickup departure and delivery arrival
+//! This feature ensures that the time between a pickup departure and delivery service start
 //! does not exceed a specified maximum duration. This is commonly used for:
 //! - Passenger transport services with service level agreements
 //! - Perishable goods delivery
@@ -20,27 +20,39 @@
 mod ride_duration_test;
 
 use super::*;
+use crate::construction::enablers::schedule_after;
 use crate::models::common::{ConfigurableLoad, Duration, MultiDimLoad, SingleDimLoad, Timestamp};
-use crate::models::problem::{Multi, Single, TransportCost, TravelTime};
-use crate::models::solution::Activity;
-use std::collections::HashMap;
+use crate::models::problem::{Multi, Single, TransportCost};
+use crate::models::solution::{Activity, Tour};
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
+use tinyvec::TinyVec;
 
 custom_dimension!(pub JobMaxRideDuration typeof Duration);
 custom_dimension!(pub JobOutsideRideLimit typeof bool);
 
 /// Creates a max ride duration feature as a hard constraint.
 ///
-/// This feature enforces that the time between pickup departure and delivery arrival
+/// This feature enforces that the time between pickup departure and delivery service start
 /// does not exceed the job's `maxRideDuration` value.
 pub fn create_max_ride_duration_feature(
     name: &str,
     code: ViolationCode,
     transport: Arc<dyn TransportCost>,
 ) -> Result<Feature, GenericError> {
+    create_max_ride_duration_feature_with_activity(name, code, transport, Arc::new(SimpleActivityCost::default()))
+}
+
+/// Enforces ride limits using the same departure model as the schedule updater.
+pub fn create_max_ride_duration_feature_with_activity(
+    name: &str,
+    code: ViolationCode,
+    transport: Arc<dyn TransportCost>,
+    activity: Arc<dyn ActivityCost>,
+) -> Result<Feature, GenericError> {
     FeatureBuilder::default()
         .with_name(name)
-        .with_constraint(MaxRideDurationConstraint { code, transport })
+        .with_constraint(MaxRideDurationConstraint { code, transport, activity })
         .with_state(MaxRideDurationState {})
         .build()
 }
@@ -48,14 +60,20 @@ pub fn create_max_ride_duration_feature(
 struct MaxRideDurationConstraint {
     code: ViolationCode,
     transport: Arc<dyn TransportCost>,
+    activity: Arc<dyn ActivityCost>,
 }
 
 struct MaxRideDurationState {}
 
 impl FeatureState for MaxRideDurationState {
-    fn accept_insertion(&self, _: &mut SolutionContext, _: usize, _: &Job) {}
+    fn accept_insertion(&self, solution: &mut SolutionContext, index: usize, _: &Job) {
+        self.accept_route_state(&mut solution.routes[index]);
+    }
 
-    fn accept_route_state(&self, _: &mut RouteContext) {}
+    fn accept_route_state(&self, route_ctx: &mut RouteContext) {
+        let rides = RideIndex::new(&route_ctx.route().tour);
+        route_ctx.state_mut().set_ride_index(rides);
+    }
 
     fn accept_solution_state(&self, solution_ctx: &mut SolutionContext) {
         // Removing another job can make a pickup happen earlier while its delivery
@@ -64,7 +82,17 @@ impl FeatureState for MaxRideDurationState {
         // unassigned/recreate flow try it again in a subsequent search iteration.
         let mut invalid_jobs = Vec::new();
         for route_ctx in &mut solution_ctx.routes {
-            let jobs = get_violating_jobs(route_ctx);
+            if route_ctx.is_stale() || route_ctx.state().get_ride_index().is_none() {
+                self.accept_route_state(route_ctx);
+            }
+            let rides = route_ctx.state().get_ride_index().unwrap();
+            let tour = &route_ctx.route().tour;
+            let jobs = rides
+                .rides
+                .iter()
+                .filter(|ride| ride.exceeds(tour, &[], None))
+                .map(|ride| ride.job.clone())
+                .collect::<Vec<_>>();
             for job in jobs {
                 if route_ctx.route_mut().tour.remove(&job) {
                     route_ctx.mark_stale(true);
@@ -91,119 +119,121 @@ impl FeatureConstraint for MaxRideDurationConstraint {
     }
 }
 
+// Only the job membership and the activity indices survive a schedule change.
+// Keep times out of the index so moving the route departure needs no special handling.
+custom_tour_state!(RideIndex typeof RideIndex);
+
+struct RideIndex {
+    rides: Vec<Ride>,
+    activity_count: usize,
+}
+
+struct Ride {
+    job: Job,
+    limit: Duration,
+    // Most rides have one pickup and one delivery. Others can have several of either.
+    endpoints: TinyVec<[(usize, bool); 2]>,
+}
+
+impl RideIndex {
+    fn new(tour: &Tour) -> Self {
+        let mut rides = Vec::with_capacity(tour.job_count());
+        let mut slots = FxHashMap::default();
+        for (idx, activity) in tour.all_activities().enumerate() {
+            let Some((job, pickup, limit)) = endpoint(activity) else { continue };
+            let slot = *slots.entry(job.clone()).or_insert_with(|| {
+                rides.push(Ride { job, limit, endpoints: TinyVec::new() });
+                rides.len() - 1
+            });
+            rides[slot].endpoints.push((idx, pickup));
+        }
+        Self { rides, activity_count: tour.total() }
+    }
+}
+
+fn endpoint(activity: &Activity) -> Option<(Job, bool, Duration)> {
+    let single = activity.job.as_ref()?;
+    let multi = Multi::roots(single)?;
+    let limit = *multi.dimens.get_job_max_ride_duration()?;
+    if single.dimens.get_job_outside_ride_limit().copied().unwrap_or(false) {
+        return None;
+    }
+    let pickup = is_pickup(single);
+    (pickup || is_delivery(single)).then_some((Job::Multi(multi), pickup, limit))
+}
+
+impl Ride {
+    fn exceeds(&self, tour: &Tour, suffix: &[(Timestamp, Timestamp)], target: Option<&(Job, bool, Timestamp)>) -> bool {
+        let mut first = Timestamp::INFINITY;
+        let mut last = Timestamp::NEG_INFINITY;
+        let start = tour.total() - suffix.len();
+        for &(idx, pickup) in self.endpoints.iter() {
+            let a = &tour[idx];
+            let (arrival, departure) =
+                if idx < start { (a.schedule.arrival, a.schedule.departure) } else { suffix[idx - start] };
+            if pickup {
+                first = first.min(departure);
+            } else {
+                last = last.max(arrival.max(a.place.time.start));
+            }
+        }
+        if let Some((job, pickup, time)) = target
+            && *job == self.job
+        {
+            if *pickup {
+                first = first.min(*time);
+            } else {
+                last = last.max(*time);
+            }
+        }
+        // With either endpoint missing (a partial insertion), the difference is negative infinity.
+        last - first > self.limit
+    }
+}
+
 impl MaxRideDurationConstraint {
-    /// Checks if inserting the target activity would violate max ride duration constraint.
-    fn check_ride_duration(
-        &self,
-        route_ctx: &RouteContext,
-        activity_ctx: &ActivityContext,
-    ) -> Option<ConstraintViolation> {
+    fn check_ride_duration(&self, route_ctx: &RouteContext, ctx: &ActivityContext) -> Option<ConstraintViolation> {
         let route = route_ctx.route();
         let tour = &route.tour;
-        let mut intervals = HashMap::<usize, RideInterval>::new();
-
-        // Activities through `index` precede the insertion and keep their current schedule.
-        for idx in 0..=activity_ctx.index {
-            if let Some(activity) = tour.get(idx) {
-                self.record_interval(activity, activity.schedule.arrival, activity.schedule.departure, &mut intervals);
+        // A directly constructed context can be evaluated before its first state update.
+        let fallback;
+        let index = match route_ctx.state().get_ride_index() {
+            Some(index) if !route_ctx.is_stale() && index.activity_count == tour.total() => index,
+            _ => {
+                fallback = RideIndex::new(tour);
+                &fallback
             }
-        }
-
-        // Project the inserted activity and every downstream activity using the same
-        // earliest-arrival scheduling rule as the route schedule updater. This is
-        // necessary even when the inserted activity belongs to another job: a stop
-        // inserted between an existing pickup and delivery can lengthen that ride.
-        let mut location = activity_ctx.prev.place.location;
-        let mut departure = activity_ctx.prev.schedule.departure;
-
-        let mut project = |activity: &Activity| {
-            let arrival = departure
-                + self.transport.duration(route, location, activity.place.location, TravelTime::Departure(departure));
-            departure = arrival.max(activity.place.time.start) + activity.place.duration;
-            location = activity.place.location;
-            self.record_interval(activity, arrival, departure, &mut intervals);
         };
-
-        project(activity_ctx.target);
-        for idx in activity_ctx.index + 1..tour.total() {
-            if let Some(activity) = tour.get(idx) {
-                project(activity);
-            }
+        // Inserting one activity cannot create a complete limited ride on its own.
+        if index.rides.is_empty() {
+            return None;
         }
 
-        intervals.values().find_map(|interval| {
-            interval.pickup_departure.zip(interval.delivery_service_start).and_then(|(pickup, delivery)| {
-                (delivery - pickup > interval.limit).then_some(ConstraintViolation { code: self.code, stopped: false })
-            })
-        })
-    }
+        let project = |previous, a| schedule_after(route, self.activity.as_ref(), self.transport.as_ref(), previous, a);
+        let mut schedule = project((ctx.prev.place.location, ctx.prev.schedule.departure), ctx.target);
+        let target = endpoint(ctx.target).map(|(job, pickup, _)| {
+            let time = if pickup { schedule.departure } else { schedule.arrival.max(ctx.target.place.time.start) };
+            (job, pickup, time)
+        });
 
-    fn record_interval(
-        &self,
-        activity: &Activity,
-        arrival: Timestamp,
-        departure: Timestamp,
-        intervals: &mut HashMap<usize, RideInterval>,
-    ) {
-        record_interval(activity, arrival, departure, intervals);
-    }
-}
+        // Project once per candidate. Every ride reads the unchanged prefix directly from the tour.
+        let mut suffix = TinyVec::<[(Timestamp, Timestamp); 16]>::new();
+        let mut location = ctx.target.place.location;
+        for a in tour.all_activities().skip(ctx.index + 1) {
+            schedule = project((location, schedule.departure), a);
+            suffix.push((schedule.arrival, schedule.departure));
+            location = a.place.location;
+        }
 
-struct RideInterval {
-    job: Arc<Multi>,
-    limit: Duration,
-    pickup_departure: Option<Timestamp>,
-    delivery_service_start: Option<Timestamp>,
-}
-
-fn get_violating_jobs(route_ctx: &RouteContext) -> Vec<Job> {
-    let mut intervals = HashMap::<usize, RideInterval>::new();
-    route_ctx.route().tour.all_activities().for_each(|activity| {
-        record_interval(activity, activity.schedule.arrival, activity.schedule.departure, &mut intervals)
-    });
-
-    intervals
-        .into_values()
-        .filter(|interval| {
-            interval
-                .pickup_departure
-                .zip(interval.delivery_service_start)
-                .is_some_and(|(pickup, delivery)| delivery - pickup > interval.limit)
-        })
-        .map(|interval| Job::Multi(interval.job))
-        .collect()
-}
-
-fn record_interval(
-    activity: &Activity,
-    arrival: Timestamp,
-    departure: Timestamp,
-    intervals: &mut HashMap<usize, RideInterval>,
-) {
-    let Some(single) = activity.job.as_ref() else { return };
-    let Some(multi) = Multi::roots(single) else { return };
-    let Some(limit) = multi.dimens.get_job_max_ride_duration().copied() else { return };
-    if single.dimens.get_job_outside_ride_limit().copied().unwrap_or(false) {
-        return;
-    }
-    let key = Arc::as_ptr(&multi) as usize;
-    let interval = intervals.entry(key).or_insert_with(|| RideInterval {
-        job: multi,
-        limit,
-        pickup_departure: None,
-        delivery_service_start: None,
-    });
-
-    if is_pickup(single) {
-        interval.pickup_departure = Some(interval.pickup_departure.map_or(departure, |value| value.min(departure)));
-    } else if is_delivery(single) {
-        let service_start = arrival.max(activity.place.time.start);
-        interval.delivery_service_start =
-            Some(interval.delivery_service_start.map_or(service_start, |value| value.max(service_start)));
+        index
+            .rides
+            .iter()
+            .any(|ride| ride.exceeds(tour, &suffix, target.as_ref()))
+            .then_some(ConstraintViolation { code: self.code, stopped: false })
     }
 }
 
-fn is_pickup(single: &Single) -> bool {
+pub(crate) fn is_pickup(single: &Single) -> bool {
     if let Some(demand) = single.dimens.get_job_demand::<ConfigurableLoad>() {
         return configurable_load_has_load(&demand.pickup.1);
     }

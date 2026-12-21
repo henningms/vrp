@@ -271,6 +271,24 @@ Use `tag` property on each job place if you want to use initial solution or chec
 Please refer to [basic job usage examples](../../../examples/pragmatic/basics/job-types.md) to see how to specify problem with
 different job types.
 
+### Passenger schedules before dispatch
+
+Two optional CLI flags refine the result of a solve. Use them before publishing the plan.
+
+* `--optimize-passenger-runs` can change which vehicle carries a job. It swaps the remaining runs of
+  two empty vehicles at fixed passenger service times, looking for lower charges or less empty travel.
+  A vehicle may depart later to avoid waiting before its first pickup. Use this only when changing
+  drivers is acceptable and all vehicle requirements are encoded. It skips mixed single and multi-job
+  problems, locks, clustering, reserved times and travel duration offsets.
+* `--optimize-boarding` keeps assignments and order. Where the next activity has a wait, it moves
+  an early pickup towards its `requestedTime`, within its window, without delaying subsequent service.
+  A vehicle may wait at the pickup. Give passengers the activity start time, which can be later than
+  the vehicle's arrival. It skips pickups marked `outsideRideLimit`.
+
+When using both flags the run exchanges happen first. These steps add work after the search budget.
+Importing a solution into a later solve can schedule the original job windows again. Check the final
+export with `--check` and use distinct place tags for multi-activity jobs.
+
 ### Stops outside the ride limit
 
 A job's `maxRideDuration` is measured from the earliest pickup's departure to the latest delivery's service start. A

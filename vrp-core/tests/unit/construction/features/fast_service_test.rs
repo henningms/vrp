@@ -52,7 +52,7 @@ mod local_estimation {
         state.accept_route_state(&mut route_ctx);
         let solution_ctx = TestInsertionContextBuilder::default().build().solution;
         let activity_ctx = ActivityContext {
-            index: target_index,
+            index: target_index - 1,
             prev: route_ctx.route().tour.get(target_index - 1).unwrap(),
             target: &ActivityBuilder::with_location(target_location).job(Some(job)).build(),
             next: route_ctx.route().tour.get(target_index),
@@ -100,6 +100,91 @@ mod local_estimation {
         let activities = test_case.activities.iter().map(|l| ActivityBuilder::with_location(*l).build()).collect();
 
         run_estimation_test_case(test_case, job, activities);
+    }
+
+    #[test]
+    fn fast_service_counts_waiting_and_service_once() {
+        let ctx = TestInsertionContextBuilder::default().with_routes(vec![RouteContext::new(test_actor())]).build();
+        let route = &ctx.solution.routes[0];
+        let tour = &route.route().tour;
+        let target = ActivityBuilder::with_location_tw_and_duration(5, TimeWindow::new(20., 100.), 60.).build();
+        let insertion = ActivityContext { index: 0, prev: &tour[0], target: &target, next: tour.get(1) };
+        let objective = create_fast_service_feature(false).objective.unwrap();
+
+        assert_eq!(objective.estimate(&MoveContext::activity(&ctx.solution, route, &insertion)), 80.);
+    }
+
+    #[test]
+    fn job_duration_counts_arrival_delay_even_when_waiting_absorbs_it() {
+        use crate::construction::enablers::update_route_schedule;
+
+        let feature =
+            create_job_duration_feature("duration", TestTransportCost::new_shared(), TestActivityCost::new_shared())
+                .unwrap();
+        let state = feature.state.unwrap();
+        let objective = feature.objective.unwrap();
+        let mut ctx = TestInsertionContextBuilder::default().with_routes(vec![RouteContext::new(test_actor())]).build();
+        let rider = test_multi_job_with_locations(vec![vec![Some(10)], vec![Some(40)]]);
+        let route = &mut ctx.solution.routes[0];
+        for (single, loc, start) in [(&rider.jobs[0], 10, 0.), (&rider.jobs[1], 40, 100.)] {
+            route.route_mut().tour.insert_last(
+                ActivityBuilder::with_location_and_tw(loc, TimeWindow::new(start, 200.))
+                    .job(Some(single.clone()))
+                    .build(),
+            );
+        }
+        update_route_schedule(route, &TestActivityCost::default(), &TestTransportCost::default());
+        state.accept_route_state(route);
+        let route = &ctx.solution.routes[0];
+        let tour = &route.route().tour;
+        // A single stop before both endpoints shifts the whole ride. In the middle
+        // it delays arrival at the delivery, even though service still starts at 100.
+        for (index, loc, expected) in [(0, 5, 0.), (1, 20, 15.), (2, 50, 0.)] {
+            let target = ActivityBuilder::with_location_tw_and_duration(loc, TimeWindow::new(0., 200.), 15.).build();
+            let insertion = ActivityContext { index, prev: &tour[index], target: &target, next: tour.get(index + 1) };
+            assert_eq!(objective.estimate(&MoveContext::activity(&ctx.solution, route, &insertion)), expected);
+        }
+    }
+
+    #[test]
+    fn accumulated_estimates_match_the_change_in_ride_time_for_both_jobs() {
+        use crate::construction::enablers::update_route_schedule;
+
+        let feature =
+            create_job_duration_feature("duration", TestTransportCost::new_shared(), TestActivityCost::new_shared())
+                .unwrap();
+        let state = feature.state.unwrap();
+        let objective = feature.objective.unwrap();
+        let mut ctx = TestInsertionContextBuilder::default().with_routes(vec![RouteContext::new(test_actor())]).build();
+        let original = test_multi_job_with_locations(vec![vec![Some(10)], vec![Some(40)]]);
+        let inserted = test_multi_job_with_locations(vec![vec![Some(15)], vec![Some(20)], vec![Some(30)]]);
+        let refresh = |rc: &mut RouteContext| {
+            update_route_schedule(rc, &TestActivityCost::default(), &TestTransportCost::default());
+            state.accept_route_state(rc);
+        };
+        let route = &mut ctx.solution.routes[0];
+        for (single, loc) in original.jobs.iter().zip([10, 40]) {
+            route.route_mut().tour.insert_last(ActivityBuilder::with_location(loc).job(Some(single.clone())).build());
+        }
+        refresh(route);
+        let before = objective.fitness(&ctx);
+        let mut delta = 0.;
+        for (i, (loc, duration)) in [(15, 5.), (20, 7.), (30, 11.)].into_iter().enumerate() {
+            let target = ActivityBuilder::with_location_tw_and_duration(loc, TimeWindow::new(0., 1000.), duration)
+                .job(Some(inserted.jobs[i].clone()))
+                .build();
+            let route = &ctx.solution.routes[0];
+            let index = i + 1;
+            let tour = &route.route().tour;
+            let insertion = ActivityContext { index, prev: &tour[index], target: &target, next: tour.get(index + 1) };
+            delta += objective.estimate(&MoveContext::activity(&ctx.solution, route, &insertion));
+            let route = &mut ctx.solution.routes[0];
+            route.route_mut().tour.insert_at(target, index + 1);
+            refresh(route);
+        }
+        // Existing rider incurs 23 seconds of delay. New ride spans 15 driving and 7 servicing.
+        assert_eq!(delta, 23. + 22.);
+        assert_eq!(delta, objective.fitness(&ctx) - before);
     }
 
     parameterized_test! {can_estimate_multi_job_insertion_without_reload, test_case_data, {

@@ -1,6 +1,6 @@
-use crate::construction::heuristics::{RouteContext, RouteState};
+use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::OP_START_MSG;
-use crate::models::common::{Distance, Duration, Location, Schedule, Timestamp};
+use crate::models::common::{Cost, Distance, Duration, Location, Schedule, Timestamp};
 use crate::models::problem::{ActivityCost, TransportCost, TravelTime};
 use crate::models::solution::{Activity, Route};
 use rosomaxa::prelude::Float;
@@ -109,6 +109,30 @@ pub(crate) fn schedule_after(
     let departure = activity.estimate_departure(route, a, arrival).unwrap_value();
 
     Schedule::new(arrival, departure)
+}
+
+/// Scores a new activity and the change in arrival-based penalties downstream of it.
+pub(crate) fn estimate_schedule_delta(
+    route: &Route,
+    ctx: &ActivityContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    penalty: impl Fn(&Activity, Timestamp) -> Cost,
+) -> Cost {
+    let previous = (ctx.prev.place.location, ctx.prev.schedule.departure);
+    let mut schedule = schedule_after(route, activity, transport, previous, ctx.target);
+    let mut delta = penalty(ctx.target, schedule.arrival);
+    let mut location = ctx.target.place.location;
+    for a in route.tour.all_activities().skip(ctx.index + 1) {
+        schedule = schedule_after(route, activity, transport, (location, schedule.departure), a);
+        delta += penalty(a, schedule.arrival) - penalty(a, a.schedule.arrival);
+        // Once a window absorbs the delay, all subsequent legs leave at their old time.
+        if schedule.departure == a.schedule.departure {
+            break;
+        }
+        location = a.place.location;
+    }
+    delta
 }
 
 fn update_states(route_ctx: &mut RouteContext, activity: &dyn ActivityCost, transport: &dyn TransportCost) {

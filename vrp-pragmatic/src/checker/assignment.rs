@@ -8,6 +8,7 @@ use crate::format::solution::activity_matcher::*;
 use crate::utils::combine_error_results;
 use std::collections::{BTreeSet, HashSet};
 use vrp_core::construction::clustering::vicinity::ServingPolicy;
+use vrp_core::construction::features::JobSkillsDimension;
 use vrp_core::models::solution::Place;
 use vrp_core::prelude::GenericResult;
 use vrp_core::utils::GenericError;
@@ -18,6 +19,7 @@ pub fn check_assignment(ctx: &CheckerContext) -> Result<(), Vec<GenericError>> {
         check_vehicles(ctx),
         check_jobs_presence(ctx),
         check_jobs_match(ctx),
+        check_skills(ctx),
         check_fixed_order(ctx),
         check_max_ride_duration(ctx),
         check_solo_riding(ctx),
@@ -29,10 +31,37 @@ pub fn check_assignment(ctx: &CheckerContext) -> Result<(), Vec<GenericError>> {
     ])
 }
 
+/// Check the actual vehicle in the exported plan, including assignments imported from a warm start.
+fn check_skills(ctx: &CheckerContext) -> GenericResult<()> {
+    if !ctx.problem.plan.jobs.iter().any(|job| job.skills.is_some()) {
+        return Ok(());
+    }
+    let (jobs, _) = get_indices(&ctx.core_problem.extras)?;
+    for tour in &ctx.solution.tours {
+        let vehicle = ctx.get_vehicle(&tour.vehicle_id)?;
+        let skills = vehicle.skills.as_ref().map(|skills| skills.iter().cloned().collect::<HashSet<_>>());
+        let invalid = tour
+            .stops
+            .iter()
+            .flat_map(|stop| stop.activities())
+            .filter_map(|activity| {
+                let job = jobs.get(&activity.job_id)?;
+                let required = job.dimens().get_job_skills()?;
+                (!required.is_satisfied_by(skills.as_ref())).then_some(activity.job_id.as_str())
+            })
+            .collect::<BTreeSet<_>>();
+        if !invalid.is_empty() {
+            let ids = invalid.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(format!("vehicle '{}' does not meet skill requirements of jobs: {ids}", tour.vehicle_id).into());
+        }
+    }
+    Ok(())
+}
+
 /// Checks the final scheduled interval constrained by `maxRideDuration`.
 ///
 /// For jobs with multiple pickups/deliveries, the earliest pickup departure to
-/// latest delivery arrival is the longest passenger/item ride and therefore the
+/// latest delivery service start is the longest passenger/item ride and therefore the
 /// conservative interval to validate.
 fn check_max_ride_duration(ctx: &CheckerContext) -> GenericResult<()> {
     let constrained_jobs = ctx

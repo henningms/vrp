@@ -114,12 +114,15 @@ fn create_split_problem(objectives: Option<Vec<Objective>>) -> Problem {
 
 #[test]
 fn splits_same_site_riders_when_only_cost_is_minimized() {
-    let problem = create_split_problem(None);
+    // The default minimizes tours before cost. On one vehicle the two orders
+    // (one shared run or two separate runs) travel the same distance.
+    let problem = create_split_problem(create_min_jobs_cost_objective());
     let matrix = create_matrix_from_problem(&problem);
 
     let solution = solve_with_metaheuristic(problem.clone(), Some(vec![matrix]));
 
     assert!(solution.unassigned.is_none());
+    assert_eq!(solution.tours.len(), 2);
     assert_eq!(get_run_sites(&problem, &solution).len(), 2);
 }
 

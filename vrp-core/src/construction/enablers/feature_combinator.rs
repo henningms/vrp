@@ -192,7 +192,7 @@ pub(crate) fn accept_insertion_with_states(
 
 pub(crate) fn accept_route_state_with_states(states: &[Arc<dyn FeatureState>], route_ctx: &mut RouteContext) {
     if route_ctx.is_stale() {
-        route_ctx.state_mut().clear();
+        route_ctx.clear_state();
 
         let activities = route_ctx.route().tour.job_activity_count();
         states.iter().for_each(|state| state.accept_route_state(route_ctx));

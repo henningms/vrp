@@ -4,7 +4,7 @@
 mod delivery_margin_test;
 
 use super::*;
-use crate::construction::enablers::schedule_after;
+use crate::construction::enablers::estimate_schedule_delta;
 use crate::models::solution::Activity;
 
 /// Creates a soft objective measured in seconds of missing margin per rider delivery.
@@ -56,22 +56,12 @@ impl FeatureObjective for DeliveryMargin {
 
     fn estimate(&self, move_ctx: &MoveContext<'_>) -> Cost {
         let MoveContext::Activity { route_ctx, activity_ctx, .. } = move_ctx else { return 0. };
-        let route = route_ctx.route();
-        let project = |previous, a| schedule_after(route, self.activity.as_ref(), self.transport.as_ref(), previous, a);
-        let target = activity_ctx.target;
-        let prev = activity_ctx.prev;
-        let mut schedule = project((prev.place.location, prev.schedule.departure), target);
-        let mut delta = self.shortfall(target, schedule.arrival);
-        let mut location = target.place.location;
-        for a in route.tour.all_activities().skip(activity_ctx.index + 1) {
-            schedule = project((location, schedule.departure), a);
-            delta += self.shortfall(a, schedule.arrival) - self.shortfall(a, a.schedule.arrival);
-            // Once a window absorbs the delay, all subsequent legs leave at their old time.
-            if schedule.departure == a.schedule.departure {
-                break;
-            }
-            location = a.place.location;
-        }
-        delta
+        estimate_schedule_delta(
+            route_ctx.route(),
+            activity_ctx,
+            self.activity.as_ref(),
+            self.transport.as_ref(),
+            |a, arrival| self.shortfall(a, arrival),
+        )
     }
 }

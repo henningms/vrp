@@ -21,7 +21,7 @@ mod delivery_margin;
 pub use self::delivery_margin::create_delivery_margin_feature;
 
 mod fast_service;
-pub use self::fast_service::FastServiceFeatureBuilder;
+pub use self::fast_service::{FastServiceFeatureBuilder, create_job_duration_feature};
 
 mod fleet_usage;
 pub use self::fleet_usage::*;
@@ -87,11 +87,14 @@ pub use self::opposite_side_arrivals::{OppositeSideCells, create_opposite_side_a
 mod requested_time;
 pub use self::requested_time::{
     JobRequestedTimesDimension, RequestedTimePenalty, RequestedTimes, create_requested_time_feature,
+    create_requested_time_feature_with_activity,
 };
 
 mod ride_duration;
+pub(crate) use self::ride_duration::is_pickup;
 pub use self::ride_duration::{
     JobMaxRideDurationDimension, JobOutsideRideLimitDimension, create_max_ride_duration_feature,
+    create_max_ride_duration_feature_with_activity,
 };
 
 mod ride_stop_limits;

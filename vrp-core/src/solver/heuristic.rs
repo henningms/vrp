@@ -195,14 +195,8 @@ impl VrpConfigBuilder {
         self
     }
 
-    /// Sets the per-iteration job-pool cap for the construction-time
-    /// Cheapest variants (`RecreateWithSoloAwareCheapest` and the
-    /// alternative-goal `RecreateWithCheapest`). `None` (default) → uncapped
-    /// (matches upstream cheapest-insertion). `Some(K)` → cap to K random
-    /// jobs per outer iteration via [`CappedJobSelector`].
-    ///
-    /// Refinement-time recreate operators are unaffected and keep the
-    /// uncapped `AllJobSelector`.
+    /// Limits cheapest and regret construction to a random sample of jobs per step
+    /// via [`CappedJobSelector`]. The default is uncapped. Refinement is unaffected.
     ///
     /// [`CappedJobSelector`]: crate::construction::heuristics::CappedJobSelector
     pub fn set_construction_job_cap(mut self, cap: Option<usize>) -> Self {
@@ -523,13 +517,7 @@ mod builder {
 
     /// Creates init operators with a configurable first construction.
     ///
-    /// `construction_job_cap` controls the per-iteration job-pool cap for the
-    /// two construction-time Cheapest variants (the main solo-aware operator
-    /// and the alternative-goal Cheapest). `None` → uncapped (matches upstream
-    /// cheapest-insertion). `Some(K)` → cap to K random jobs per outer
-    /// iteration via [`crate::construction::heuristics::CappedJobSelector`].
-    /// The dynamic refinement pool (`mod dynamic`) keeps the uncapped Cheapest
-    /// for full quality regardless of this setting.
+    /// `construction_job_cap` applies to cheapest and regret construction only.
     pub(super) fn create_init_operators(
         problem: Arc<Problem>,
         environment: Arc<Environment>,
@@ -578,7 +566,10 @@ mod builder {
                 Arc::new(RecreateWithBlinks::new_with_job_ordering(BlinkJobOrder::RouteScarcity, true, random.clone()))
             }
             InitialConstruction::Farthest => Arc::new(RecreateWithFarthest::new(random.clone())),
-            InitialConstruction::Regret => Arc::new(RecreateWithRegret::new(2, 3, random.clone())),
+            InitialConstruction::Regret => match construction_job_cap {
+                Some(cap) => Arc::new(RecreateWithRegret::with_cap(2, 3, random.clone(), cap)),
+                None => Arc::new(RecreateWithRegret::new(2, 3, random.clone())),
+            },
             InitialConstruction::Gaps => {
                 Arc::new(RecreateWithGaps::new(1, (problem.jobs.size() / 10).max(1), random.clone()))
             }
