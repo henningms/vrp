@@ -115,8 +115,8 @@ pub struct Multi {
     pub jobs: Vec<Arc<Single>>,
     /// Dimensions which contains extra work requirements.
     pub dimens: Dimensions,
-    /// Permutation generator.
-    permutator: Box<dyn JobPermutation>,
+    /// No generator is needed when activities must follow their declared order.
+    permutator: Option<Box<dyn JobPermutation>>,
 }
 
 impl Debug for Multi {
@@ -167,8 +167,7 @@ impl Multi {
     /// Creates a new multi job from given 'dimens' and `jobs` assuming that jobs has to be
     /// inserted in order they specified.
     pub fn new_shared(jobs: Vec<Arc<Single>>, dimens: Dimensions) -> Arc<Self> {
-        let permutations = vec![(0..jobs.len()).collect()];
-        Self::bind(Self { jobs, dimens, permutator: Box::new(FixedJobPermutation::new(permutations)) })
+        Self::bind(Self { jobs, dimens, permutator: None })
     }
 
     /// Creates a new multi job from given 'dimens' and `jobs` using `permutator` to control insertion order.
@@ -177,21 +176,28 @@ impl Multi {
         dimens: Dimensions,
         permutator: Box<dyn JobPermutation>,
     ) -> Arc<Self> {
-        Self::bind(Self { jobs, dimens, permutator })
+        Self::bind(Self { jobs, dimens, permutator: Some(permutator) })
+    }
+
+    /// Only jobs with a declared order are guaranteed to repeat the same sequence.
+    pub(crate) fn has_fixed_order(&self) -> bool {
+        self.permutator.is_none()
     }
 
     /// Returns all sub-jobs permutations.
     pub fn permutations(&self) -> Vec<Vec<Arc<Single>>> {
-        self.permutator
-            .get()
-            .iter()
-            .map(|perm| perm.iter().map(|&i| self.jobs.get(i).unwrap().clone()).collect())
-            .collect()
+        let Some(permutator) = &self.permutator else {
+            return vec![self.jobs.clone()];
+        };
+        permutator.get().iter().map(|perm| perm.iter().map(|&i| self.jobs.get(i).unwrap().clone()).collect()).collect()
     }
 
     /// Validates given set of permutations.
     pub fn validate(&self, permutations: &[usize]) -> bool {
-        self.permutator.validate(permutations)
+        match &self.permutator {
+            Some(permutator) => permutator.validate(permutations),
+            None => (0..self.jobs.len()).eq(permutations.iter().copied()),
+        }
     }
 
     /// Returns parent multi job for given sub-job.

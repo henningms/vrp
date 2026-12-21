@@ -532,39 +532,24 @@ mod builder {
         let wrap: fn(Arc<dyn Recreate>) -> Box<VrpInitialOperator> =
             |recreate| Box::new(RecreateInitialOperator::new(recreate));
 
+        let initial_blinks = |op: RecreateWithBlinks| Arc::new(op.for_initial_solution());
+        let ordered_blinks =
+            |order, sample| initial_blinks(RecreateWithBlinks::new_with_job_ordering(order, sample, random.clone()));
         let first: Arc<dyn Recreate> = match initial_construction {
             InitialConstruction::Cheapest => match construction_job_cap {
                 Some(cap) => Arc::new(RecreateWithSoloAwareCheapest::with_cap(random.clone(), cap)),
                 None => Arc::new(RecreateWithSoloAwareCheapest::new(random.clone())),
             },
-            InitialConstruction::Blinks => Arc::new(RecreateWithBlinks::new_with_defaults(random.clone())),
-            InitialConstruction::BlinksTimeWindowStart => Arc::new(RecreateWithBlinks::new_with_job_ordering(
-                BlinkJobOrder::TimeWindowStart,
-                false,
-                random.clone(),
-            )),
+            InitialConstruction::Blinks => initial_blinks(RecreateWithBlinks::new_with_defaults(random.clone())),
+            InitialConstruction::BlinksTimeWindowStart => ordered_blinks(BlinkJobOrder::TimeWindowStart, false),
             InitialConstruction::BlinksSampled => {
-                Arc::new(RecreateWithBlinks::new_sampled_with_defaults(random.clone()))
+                initial_blinks(RecreateWithBlinks::new_sampled_with_defaults(random.clone()))
             }
-            InitialConstruction::BlinksSampledTimeWindowLength => Arc::new(RecreateWithBlinks::new_with_job_ordering(
-                BlinkJobOrder::TimeWindowLength,
-                true,
-                random.clone(),
-            )),
-            InitialConstruction::BlinksSampledTimeWindowStart => Arc::new(RecreateWithBlinks::new_with_job_ordering(
-                BlinkJobOrder::TimeWindowStart,
-                true,
-                random.clone(),
-            )),
-            InitialConstruction::BlinksSampledTimeWindowEnd => {
-                Arc::new(RecreateWithBlinks::new_with_job_ordering(BlinkJobOrder::TimeWindowEnd, true, random.clone()))
-            }
-            InitialConstruction::BlinksSampledSkillScarcity => {
-                Arc::new(RecreateWithBlinks::new_with_job_ordering(BlinkJobOrder::SkillScarcity, true, random.clone()))
-            }
-            InitialConstruction::BlinksSampledRouteScarcity => {
-                Arc::new(RecreateWithBlinks::new_with_job_ordering(BlinkJobOrder::RouteScarcity, true, random.clone()))
-            }
+            InitialConstruction::BlinksSampledTimeWindowLength => ordered_blinks(BlinkJobOrder::TimeWindowLength, true),
+            InitialConstruction::BlinksSampledTimeWindowStart => ordered_blinks(BlinkJobOrder::TimeWindowStart, true),
+            InitialConstruction::BlinksSampledTimeWindowEnd => ordered_blinks(BlinkJobOrder::TimeWindowEnd, true),
+            InitialConstruction::BlinksSampledSkillScarcity => ordered_blinks(BlinkJobOrder::SkillScarcity, true),
+            InitialConstruction::BlinksSampledRouteScarcity => ordered_blinks(BlinkJobOrder::RouteScarcity, true),
             InitialConstruction::Farthest => Arc::new(RecreateWithFarthest::new(random.clone())),
             InitialConstruction::Regret => match construction_job_cap {
                 Some(cap) => Arc::new(RecreateWithRegret::with_cap(2, 3, random.clone(), cap)),

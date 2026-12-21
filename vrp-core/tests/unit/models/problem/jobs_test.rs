@@ -4,6 +4,27 @@ use crate::helpers::models::problem::*;
 use crate::models::problem::{TravelTime, VehicleDetail, VehiclePlace};
 use crate::models::solution::Route;
 
+#[test]
+fn fixed_multi_validates_only_the_declared_order() {
+    let jobs = || (0..3).map(|_| TestSingleBuilder::default().build_shared()).collect();
+    let fixed = Multi::new_shared(jobs(), Default::default());
+    assert!(fixed.has_fixed_order());
+    assert!(fixed.validate(&[0, 1, 2]));
+    assert!(!fixed.validate(&[1, 0, 2]));
+    assert!(!fixed.validate(&[0, 1]));
+    assert!(!fixed.validate(&[0, 1, 2, 3]));
+    let orders = fixed.permutations();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].len(), fixed.jobs.len());
+    assert!(orders[0].iter().zip(&fixed.jobs).all(|(lhs, rhs)| Arc::ptr_eq(lhs, rhs)));
+
+    let custom = test_multi_with_permutations("custom", jobs(), vec![vec![1, 0, 2]]);
+    assert!(!custom.has_fixed_order());
+    assert!(custom.validate(&[1, 0, 2]));
+    assert!(!custom.validate(&[0, 1, 2]));
+    assert!(Arc::ptr_eq(&custom.permutations()[0][0], &custom.jobs[1]));
+}
+
 #[derive(Default)]
 struct OnlyDistanceCost {}
 

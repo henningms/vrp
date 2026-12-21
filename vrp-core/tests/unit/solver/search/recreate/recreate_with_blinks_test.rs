@@ -5,6 +5,7 @@ use crate::helpers::construction::heuristics::TestInsertionContextBuilder;
 use crate::helpers::models::domain::{TestGoalContextBuilder, test_random};
 use crate::helpers::models::problem::{
     FleetBuilder, TestSingleBuilder, TestVehicleBuilder, get_job_id, get_vehicle_id, test_driver, test_multi_with_id,
+    test_multi_with_permutations,
 };
 use crate::helpers::models::solution::{ActivityBuilder, RouteBuilder, RouteContextBuilder};
 use crate::helpers::utils::random::FakeRandom;
@@ -27,6 +28,65 @@ impl FeatureConstraint for StopAfterFirstPosition {
             }
         }
     }
+}
+
+#[test]
+fn retries_only_skipped_initial_insertions_with_budget() {
+    struct Reached;
+    impl Quota for Reached {
+        fn is_reached(&self) -> bool {
+            true
+        }
+    }
+
+    let evaluate = |initial: bool, exhausted: bool, sampled: bool| {
+        let route_ctx = RouteContextBuilder::default().with_route(RouteBuilder::default().build()).build();
+        let mut ctx = TestInsertionContextBuilder::default()
+            .with_goal(TestGoalContextBuilder::with_transport_feature().build())
+            .with_routes(vec![route_ctx])
+            .build();
+        if exhausted {
+            Arc::make_mut(&mut ctx.environment).quota = Some(Arc::new(Reached));
+        }
+        let job = Job::Multi(test_multi_with_id(
+            "rider",
+            vec![
+                TestSingleBuilder::default().location(Some(3)).build_shared(),
+                TestSingleBuilder::default().location(Some(7)).build_shared(),
+            ],
+        ));
+        let random = Arc::new(FakeRandom::new(vec![], vec![0.]));
+        let op = RecreateWithBlinks::new_with_job_ordering(BlinkJobOrder::TimeWindowStart, sampled, random);
+        let op = if initial { op.for_initial_solution() } else { op };
+        let routes = ctx.solution.routes.iter().collect::<Vec<_>>();
+        op.evaluator.evaluate_all(&ctx, &[&job], &routes, &op.leg_selection, op.result_selector.as_ref())
+    };
+
+    for sampled in [false, true] {
+        assert_eq!(evaluate(true, false, sampled).as_success().unwrap().activities.len(), 2);
+        assert!(evaluate(false, false, sampled).as_success().is_none());
+        assert!(evaluate(true, true, sampled).as_success().is_none());
+    }
+}
+
+#[test]
+fn retry_still_checks_hard_constraints_and_reports_the_failed_job() {
+    let activity_checks = Arc::new(AtomicUsize::new(0));
+    let feature = FeatureBuilder::default()
+        .with_name("reject-skipped")
+        .with_constraint(StopAfterFirstPosition { activity_checks: activity_checks.clone() })
+        .build()
+        .unwrap();
+    let goal = TestGoalContextBuilder::default().add_feature(feature).build();
+    let route_ctx = RouteContextBuilder::default().with_route(RouteBuilder::default().build()).build();
+    let ctx = TestInsertionContextBuilder::default().with_goal(goal).with_routes(vec![route_ctx]).build();
+    let job = TestSingleBuilder::default().build_as_job_ref();
+    let routes = ctx.solution.routes.iter().collect::<Vec<_>>();
+    let random = Arc::new(FakeRandom::new(vec![], vec![0.]));
+    let op = RecreateWithBlinks::new_with_defaults(random).for_initial_solution();
+    let result = op.evaluator.evaluate_all(&ctx, &[&job], &routes, &op.leg_selection, op.result_selector.as_ref());
+    assert!(matches!(result, InsertionResult::Failure(failure) if failure.job == Some(job)));
+    assert_eq!(activity_checks.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -112,6 +172,65 @@ fn evaluates_only_first_non_blinked_suffix_for_exhaustive_multi_job() {
     assert_eq!(success.cost, expected.cost);
     assert_eq!(summarize(success), summarize(expected));
     assert_eq!(success.activities.len(), 2);
+}
+
+#[test]
+fn sampled_initial_blinks_reuse_only_fixed_order_suffixes_and_preserve_draws() {
+    struct CountActivities(Arc<AtomicUsize>);
+    impl FeatureConstraint for CountActivities {
+        fn evaluate(&self, move_ctx: &MoveContext<'_>) -> Option<ConstraintViolation> {
+            if matches!(move_ctx, MoveContext::Activity { .. }) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            None
+        }
+    }
+
+    let evaluate = |initial: bool, fixed: bool| {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let feature = FeatureBuilder::default()
+            .with_name("count")
+            .with_constraint(CountActivities(checks.clone()))
+            .build()
+            .unwrap();
+        let goal = TestGoalContextBuilder::with_transport_feature().add_feature(feature).build();
+        let route = RouteBuilder::default()
+            .add_activities([5, 10, 15].into_iter().map(|location| ActivityBuilder::with_location(location).build()))
+            .build();
+        let route_ctx = RouteContextBuilder::default().with_route(route).build();
+        let ctx = TestInsertionContextBuilder::default().with_goal(goal).with_routes(vec![route_ctx]).build();
+        let jobs = [3, 7].map(|loc| TestSingleBuilder::default().location(Some(loc)).build_shared()).to_vec();
+        let job = Job::Multi(if fixed {
+            test_multi_with_id("rider", jobs)
+        } else {
+            test_multi_with_permutations("rider", jobs, vec![vec![0, 1]])
+        });
+        let routes = ctx.solution.routes.iter().collect::<Vec<_>>();
+        let mut draws = vec![1.; routes[0].route().tour.legs().count()];
+        draws[0] = 0.;
+        draws.push(0.);
+        let random = Arc::new(FakeRandom::new(vec![], draws));
+        let op = RecreateWithBlinks::new_with_job_ordering(BlinkJobOrder::TimeWindowEnd, true, random.clone());
+        let op = if initial { op.for_initial_solution() } else { op };
+        let result = op.evaluator.evaluate_all(&ctx, &[&job], &routes, &op.leg_selection, op.result_selector.as_ref());
+        let success = result.as_success().unwrap();
+        assert!(random.is_hit(0.01), "expected the sentinel after one draw per leg");
+        let positions = success.activities.iter().map(|(_, leg)| *leg).collect::<Vec<_>>();
+        ((success.cost.clone(), positions), checks.load(Ordering::Relaxed))
+    };
+
+    let (expected, baseline) = evaluate(false, true);
+    let (actual, optimized) = evaluate(true, true);
+    assert_eq!(actual, expected);
+    assert!(optimized < baseline);
+    assert_eq!(evaluate(true, false), (expected, baseline));
+}
+
+#[test]
+fn sampled_suffix_cannot_be_reused_at_the_sampling_threshold() {
+    let sampled = LegSelection::Stochastic(test_random());
+    assert!(sampled.covers_multi_suffix(15));
+    assert!(!sampled.covers_multi_suffix(16));
 }
 
 #[test]

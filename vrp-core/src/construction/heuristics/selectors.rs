@@ -536,6 +536,14 @@ pub enum LegSelection {
 }
 
 impl LegSelection {
+    const MULTI_MIN_LEGS: usize = 16;
+
+    /// Inserting a task adds one leg and advances the next index by at least one.
+    /// Once the suffix is too short to sample it stays exhaustive for all later tasks.
+    pub(crate) fn covers_multi_suffix(&self, remaining: usize) -> bool {
+        matches!(self, Self::Exhaustive) || remaining < Self::MULTI_MIN_LEGS
+    }
+
     /// Selects a best leg for insertion. The visitor updates its result in place and can stop an
     /// exhaustive scan by returning `ControlFlow::Break`.
     pub(crate) fn sample_best<R, FM, FC>(
@@ -588,7 +596,7 @@ impl LegSelection {
             Self::Stochastic(random) => {
                 let (min_threshold, max_threshold, sample_size): (i32, i32, usize) = match job {
                     Job::Single(_) => (32, 48, 8),
-                    Job::Multi(_) => (16, 32, 4),
+                    Job::Multi(_) => (Self::MULTI_MIN_LEGS as i32, 32, 4),
                 };
                 let total_legs = route_ctx.route().tour.legs().size_hint().0;
                 let visit_legs = total_legs.saturating_sub(skip);

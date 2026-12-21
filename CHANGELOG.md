@@ -8,6 +8,20 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+## [1.50.1] 2026-12-21
+
+### Fixed
+
+* The first built-in Blinks constructor retries a failed insertion without random skips when a blink
+  may have missed the only feasible position and search budget remains.
+
+### Performance
+
+* Sampled initial Blinks avoids rescanning short route suffixes already searched exhaustively
+  for fixed-order jobs. It keeps the random draws used by subsequent jobs.
+* Fixed-order jobs use their declared activity sequence directly, avoiding repeated allocations
+  for permutation indices.
+
 ## [1.50.0] 2026-12-21
 
 ### Added
