@@ -10,7 +10,7 @@
 #[path = "../../../tests/unit/construction/enablers/free_duration_test.rs"]
 mod free_duration_test;
 
-use crate::construction::enablers::{get_advanced_departure, get_end_when_leaving_at};
+use crate::construction::enablers::{LimitDurationTourState, get_advanced_departure, get_end_when_leaving_at};
 use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::common::{Duration, TimeWindow, Timestamp};
 use crate::models::problem::{ActivityCost, Actor, TransportCost, Vehicle, VehicleFreeDurationDimension};
@@ -43,18 +43,21 @@ pub fn is_removable_waiting_exact(actor: &Actor, transport: &dyn TransportCost) 
 }
 
 /// Caches what an insertion estimate needs to know about the removable waiting of a route whose vehicle has a free
-/// duration.
+/// duration, or a duration limit which a later departure is checked against, see [is_removable_waiting_exact].
 pub(crate) fn update_route_departure_slack(
     route_ctx: &mut RouteContext,
     activity: &dyn ActivityCost,
     transport: &dyn TransportCost,
 ) {
-    if route_ctx.route().actor.vehicle.dimens.get_vehicle_free_duration().is_none() {
+    let route = route_ctx.route();
+    let has_free_duration = route.actor.vehicle.dimens.get_vehicle_free_duration().is_some();
+    let is_exact = is_removable_waiting_exact(&route.actor, transport);
+    let is_limit_checked = is_exact && can_leave_later(route) && route_ctx.state().get_limit_duration().is_some();
+    if !has_free_duration && !is_limit_checked {
         return;
     }
 
-    let retimed = (!is_removable_waiting_exact(&route_ctx.route().actor, transport))
-        .then(|| get_retimed_removable_waiting(route_ctx, activity, transport));
+    let retimed = (!is_exact).then(|| get_retimed_removable_waiting(route_ctx, activity, transport));
 
     let (route, state) = route_ctx.as_mut();
     let slack = state.get_or_init_exclusive_tour_state::<DepartureSlackTourStateKey, DepartureSlack>(Default::default);
@@ -118,6 +121,10 @@ impl InsertedActivity {
 /// Estimates the removable waiting of the route after an insertion. It is exact when [is_removable_waiting_exact]
 /// holds and the next activity is not reached earlier than before.
 pub(crate) fn estimate_removable_waiting(route_ctx: &RouteContext, inserted: &InsertedActivity) -> Duration {
+    if !can_leave_later(route_ctx.route()) {
+        return 0.;
+    }
+
     match route_ctx.state().get_departure_slack() {
         Some(slack) if slack.is_valid_for(route_ctx.route()) => {
             let estimate = slack.estimate(route_ctx.route(), inserted);
@@ -134,6 +141,13 @@ pub(crate) fn estimate_paid_duration_change(
     change: Duration,
 ) -> Duration {
     get_duration_above(tour_duration + change, free_duration) - get_duration_above(tour_duration, free_duration)
+}
+
+/// Returns true when the start of the tour can move later, so that leaving later can remove waiting.
+pub(crate) fn can_leave_later(route: &Route) -> bool {
+    let latest = route.actor.detail.start.as_ref().and_then(|start| start.time.latest);
+
+    !latest.zip(route.tour.start()).is_some_and(|(latest, start)| latest <= start.schedule.departure)
 }
 
 fn get_waiting_and_remaining(time: &TimeWindow, arrival: Timestamp) -> (Duration, Duration) {

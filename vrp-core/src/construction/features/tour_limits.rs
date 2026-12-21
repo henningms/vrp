@@ -108,6 +108,10 @@ fn estimate_removable_waiting_after(
     transport: &dyn TransportCost,
 ) -> Duration {
     let route = route_ctx.route();
+    if !can_leave_later(route) {
+        return 0.;
+    }
+
     let ActivityContext { prev, target, next, .. } = activity_ctx;
     let arrive = |from: &Activity, to: &Activity, departure: Timestamp| {
         departure + transport.duration(route, from.place.location, to.place.location, TravelTime::Departure(departure))
@@ -281,6 +285,10 @@ impl FeatureState for TravelLimitState {
     fn accept_route_state(&self, route_ctx: &mut RouteContext) {
         if let Some(limit_duration) = (self.tour_duration_limit_fn)(route_ctx.route().actor.as_ref()) {
             route_ctx.state_mut().set_limit_duration(limit_duration);
+            // the schedule update caches the departure slack only once it sees the limit; a free duration has its own
+            if route_ctx.route().actor.vehicle.dimens.get_vehicle_free_duration().is_none() {
+                update_route_departure_slack(route_ctx, self.activity.as_ref(), self.transport.as_ref());
+            }
         }
     }
 
