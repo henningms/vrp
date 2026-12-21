@@ -15,6 +15,7 @@ use rosomaxa::utils::fold_reduce;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A recreate method as described in "Slack Induction by String Removals for
 /// Vehicle Routing Problems" (aka SISR) paper by Jan Christiaens, Greet Vanden Berghe.
@@ -26,7 +27,7 @@ pub struct RecreateWithBlinks {
     route_selector: Box<dyn RouteSelector>,
     leg_selection: LegSelection,
     result_selector: Box<dyn ResultSelector>,
-    insertion_heuristic: InsertionHeuristic,
+    evaluator: BlinkInsertionEvaluator,
     weights: Vec<usize>,
 }
 
@@ -60,14 +61,14 @@ impl RecreateWithBlinks {
     /// Creates a new instance of `RecreateWithBlinks`.
     pub fn new(selectors: Vec<(Box<dyn JobSelector>, usize)>, blink_ratio: f64, random: Arc<dyn Random>) -> Self {
         let weights = selectors.iter().map(|(_, weight)| *weight).collect();
-        let evaluator = Box::new(BlinkInsertionEvaluator::new(blink_ratio, random.clone()));
+        let evaluator = BlinkInsertionEvaluator::new(blink_ratio, random);
 
         Self {
             job_selectors: selectors.into_iter().map(|(selector, _)| selector).collect(),
             route_selector: Box::<AllRouteSelector>::default(),
             leg_selection: LegSelection::Exhaustive,
             result_selector: Box::<BestResultSelector>::default(),
-            insertion_heuristic: InsertionHeuristic::new(evaluator),
+            evaluator,
             weights,
         }
     }
@@ -115,6 +116,12 @@ impl RecreateWithBlinks {
         Self::new(vec![(selector, 1)], 0.01, random.clone()).with_leg_sampling(sample_legs, random)
     }
 
+    /// Enable initial construction shortcuts and retry skipped positions before leaving a job unassigned.
+    pub(crate) fn for_initial_solution(mut self) -> Self {
+        self.evaluator.initial_solution = true;
+        self
+    }
+
     fn new_weighted(sample_legs: bool, random: Arc<dyn Random>) -> Self {
         Self::new(
             vec![
@@ -149,7 +156,7 @@ impl Recreate for RecreateWithBlinks {
         let index = insertion_ctx.environment.random.weighted(self.weights.as_slice());
         let job_selector = self.job_selectors.get(index).unwrap().as_ref();
 
-        self.insertion_heuristic.process(
+        self.evaluator.process(
             insertion_ctx,
             job_selector,
             self.route_selector.as_ref(),
@@ -160,13 +167,14 @@ impl Recreate for RecreateWithBlinks {
 }
 
 struct BlinkInsertionEvaluator {
+    initial_solution: bool,
     blink_ratio: f64,
     random: Arc<dyn Random>,
 }
 
 impl BlinkInsertionEvaluator {
     pub fn new(blink_ratio: f64, random: Arc<dyn Random>) -> Self {
-        Self { blink_ratio, random }
+        Self { blink_ratio, random, initial_solution: false }
     }
 }
 
@@ -189,6 +197,8 @@ impl InsertionEvaluator for BlinkInsertionEvaluator {
         let first_multi_suffix_covers_later =
             matches!(*job, Job::Multi(_)) && matches!(leg_selection, LegSelection::Exhaustive);
 
+        let fixed_multi = self.initial_solution && matches!(job, Job::Multi(multi) if multi.has_fixed_order());
+        let skipped = AtomicBool::new(false);
         let result = fold_reduce(
             routes,
             InsertionResult::make_failure,
@@ -209,12 +219,21 @@ impl InsertionEvaluator for BlinkInsertionEvaluator {
                 }
                 let route_costs = eval_ctx.goal.estimate(&move_ctx);
 
-                for leg_index in 0..tour.legs().count() {
+                let leg_count = tour.legs().count();
+                let mut covered = false;
+                for leg_index in 0..leg_count {
                     // The Blink: "Each position is evaluated with a probability of 1 - gamma"
                     if self.random.is_hit(self.blink_ratio) {
+                        if self.initial_solution {
+                            skipped.store(true, Ordering::Relaxed);
+                        }
                         continue;
                     }
 
+                    // Still draw each blink so later jobs see the same random stream.
+                    if covered {
+                        continue;
+                    }
                     let best_known_cost = match best_in_route.as_success() {
                         Some(success) if result_selector.select_cost(&success.cost, &route_costs).is_left() => continue,
                         Some(success) => Some(success.cost.clone()),
@@ -239,6 +258,11 @@ impl InsertionEvaluator for BlinkInsertionEvaluator {
                     if is_stopped || first_multi_suffix_covers_later {
                         break;
                     }
+                    // Sampled legs also become exhaustive near the end of the tour.
+                    // Preserve failure handling and never skip a fresh permutation.
+                    covered = fixed_multi
+                        && best_in_route.as_success().is_some()
+                        && leg_selection.covers_multi_suffix(leg_count - leg_index);
                 }
 
                 best_in_route
@@ -249,6 +273,20 @@ impl InsertionEvaluator for BlinkInsertionEvaluator {
         match result {
             InsertionResult::Success(_) => result,
             InsertionResult::Failure(mut failure) => {
+                // A blink may have skipped the only feasible pickup. Use the same routes
+                // and hard constraints, without another random skip or delivery sample.
+                if self.initial_solution && skipped.into_inner() {
+                    let retry = EvaluationContext { leg_selection: &LegSelection::Exhaustive, ..eval_ctx };
+                    let result = routes
+                        .iter()
+                        .take_while(|_| !insertion_ctx.environment.quota.as_ref().is_some_and(|q| q.is_reached()))
+                        .fold(InsertionResult::make_failure(), |best, route| {
+                            eval_job_insertion_in_route(insertion_ctx, &retry, route, InsertionPosition::Any, best)
+                        });
+                    if result.as_success().is_some() {
+                        return result;
+                    }
+                }
                 // If we failed to insert, blame the specific job we were trying to insert —
                 // otherwise the failure handler treats it as systemic (no routes) and may
                 // drain all remaining jobs.
