@@ -16,9 +16,16 @@ are already published. So, I stick to it for now.
   end, waiting and breaks included, less the waiting which a later departure removes, and each shift's tour counts on
   its own. It is part of `minimize-cost` and of the reported tour and solution `statistic.cost`. An insertion is
   estimated from the tour's duration before and after it, so a job which keeps the tour within the free duration
-  costs no time, and one which takes it past pays for the part beyond. Absent or `0` keeps costs and results unchanged; a negative or non-finite value is rejected (E9309).
-  In core, the value is the vehicle dimension `VehicleFreeDuration` and `get_paid_duration` in
-  `construction::enablers` gives the charged part of a duration.
+  costs no time, and one which takes it past pays for the part beyond. Absent or `0` keeps costs and results
+  unchanged; a negative or non-finite value is rejected (E9309). In core, the value is the vehicle dimension
+  `VehicleFreeDuration` and `get_paid_duration` in `construction::enablers` gives the charged part of a duration.
+
+### Fixed
+
+* `limits.maxDuration`: a job which fits the limit only when the tour leaves later is accepted, and the tour's
+  departure moves later. Before, the waiting until the job counted against the limit, so a vehicle whose shift opens
+  long before its jobs took none of them, unless no other vehicle could. Travel times which depend on the departure
+  time and required breaks keep the old behaviour.
 
 ## [1.50.1] 2026-12-21
 

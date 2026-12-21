@@ -63,6 +63,7 @@ mod traveling {
     use crate::helpers::construction::heuristics::TestInsertionContextBuilder;
     use crate::models::common::*;
     use crate::models::problem::Actor;
+    use crate::models::solution::Activity;
 
     const DISTANCE_CODE: ViolationCode = ViolationCode(2);
     const DURATION_CODE: ViolationCode = ViolationCode(3);
@@ -72,13 +73,29 @@ mod traveling {
         target: &str,
         limit: (Option<Distance>, Option<Duration>),
     ) -> (Feature, RouteContext) {
+        create_test_data_with_route(
+            vehicle_id,
+            target,
+            limit,
+            vec![ActivityBuilder::with_location(50).build()],
+            (50., 50.),
+        )
+    }
+
+    fn create_test_data_with_route(
+        vehicle_id: &str,
+        target: &str,
+        limit: (Option<Distance>, Option<Duration>),
+        activities: Vec<Activity>,
+        (total_distance, total_duration): (Distance, Duration),
+    ) -> (Feature, RouteContext) {
         let fleet = FleetBuilder::default().add_driver(test_driver()).add_vehicle(test_vehicle_with_id("v1")).build();
         let mut state = RouteState::default();
-        state.set_total_distance(50.);
-        state.set_total_duration(50.);
+        state.set_total_distance(total_distance);
+        state.set_total_duration(total_duration);
         let target = target.to_owned();
         let route_ctx = RouteContextBuilder::default()
-            .with_route(RouteBuilder::default().with_vehicle(&fleet, vehicle_id).build())
+            .with_route(RouteBuilder::default().with_vehicle(&fleet, vehicle_id).add_activities(activities).build())
             .with_state(state)
             .build();
         let tour_distance_limit = Arc::new({
@@ -145,23 +162,73 @@ mod traveling {
         assert_eq!(result, expected);
     }
 
-    #[test]
-    fn can_consider_waiting_time() {
-        let (feature, route_ctx) = create_test_data("v1", "v1", (None, Some(100.)));
+    parameterized_test! {can_consider_waiting_time, (first_job_end, expected), {
+        can_consider_waiting_time_impl(first_job_end, expected);
+    }}
+
+    // the tour takes 100 and 175 with the target, which waits from 75 to 100 after the job at 50: leaving later
+    // removes the waiting unless it makes that job late
+    can_consider_waiting_time! {
+        case01_after_fixed_job: (50., ConstraintViolation::skip(DURATION_CODE)),
+        case02_after_flexible_job: (1000., None),
+    }
+
+    fn can_consider_waiting_time_impl(first_job_end: Timestamp, expected: Option<ConstraintViolation>) {
+        let first_job = ActivityBuilder::with_location_and_tw(50, TimeWindow::new(50., first_job_end))
+            .schedule(Schedule::new(50., 50.))
+            .build();
+        let (feature, route_ctx) =
+            create_test_data_with_route("v1", "v1", (None, Some(160.)), vec![first_job], (100., 100.));
         let solution_ctx = TestInsertionContextBuilder::default().build().solution;
+        let tour = &route_ctx.route().tour;
+
+        let result = feature.constraint.unwrap().evaluate(&MoveContext::activity(
+            &solution_ctx,
+            &route_ctx,
+            &ActivityContext {
+                index: 1,
+                prev: tour.get(1).unwrap(),
+                target: &ActivityBuilder::with_location_and_tw(75, TimeWindow::new(100., 100.)).build(),
+                next: tour.end(),
+            },
+        ));
+
+        assert_eq!(result, expected);
+    }
+
+    parameterized_test! {can_check_first_activity_as_left_later, (window_start, limit, expected), {
+        can_check_first_activity_as_left_later_impl(window_start, limit, expected);
+    }}
+
+    // the empty tour leaves at 0 and reaches 10 at 10, and a job there takes 10 to serve and 10 to drive back
+    can_check_first_activity_as_left_later! {
+        case01_no_waiting: (0., 30., None),
+        case02_waiting_removed_by_leaving_later: (100., 30., None),
+        case03_too_long_anyway: (100., 25., ConstraintViolation::skip(DURATION_CODE)),
+    }
+
+    fn can_check_first_activity_as_left_later_impl(
+        window_start: Timestamp,
+        limit: Duration,
+        expected: Option<ConstraintViolation>,
+    ) {
+        let (feature, route_ctx) = create_test_data_with_route("v1", "v1", (None, Some(limit)), vec![], (0., 0.));
+        let solution_ctx = TestInsertionContextBuilder::default().build().solution;
+        let tour = &route_ctx.route().tour;
 
         let result = feature.constraint.unwrap().evaluate(&MoveContext::activity(
             &solution_ctx,
             &route_ctx,
             &ActivityContext {
                 index: 0,
-                prev: &ActivityBuilder::with_location(50).build(),
-                target: &ActivityBuilder::with_location_and_tw(75, TimeWindow::new(100., 100.)).build(),
-                next: Some(&ActivityBuilder::with_location(50).build()),
+                prev: tour.start().unwrap(),
+                target: &ActivityBuilder::with_location_tw_and_duration(10, TimeWindow::new(window_start, 1000.), 10.)
+                    .build(),
+                next: tour.end(),
             },
         ));
 
-        assert_eq!(result, ConstraintViolation::skip(DURATION_CODE));
+        assert_eq!(result, expected);
     }
 }
 

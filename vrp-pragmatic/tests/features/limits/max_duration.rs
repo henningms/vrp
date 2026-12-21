@@ -136,3 +136,43 @@ fn can_serve_job_when_it_starts_late() {
     assert!(solution.unassigned.is_none());
     assert!(!solution.tours.is_empty());
 }
+
+#[test]
+fn can_take_first_job_leaving_later_within_max_duration() {
+    // the shift opens at 0 and the jobs at 1000: leaving at 0 takes longer than the limit, leaving at 990 does not
+    let limited = VehicleType {
+        type_id: "limited".to_string(),
+        vehicle_ids: vec!["limited_1".to_string()],
+        costs: VehicleCosts { fixed: Some(10.), distance: 0., time: 1., ..create_default_vehicle_costs() },
+        shifts: vec![create_default_open_vehicle_shift()],
+        ..create_vehicle_type_with_max_duration_limit(150.)
+    };
+    let per_tour = VehicleType {
+        type_id: "per_tour".to_string(),
+        vehicle_ids: vec!["per_tour_1".to_string()],
+        costs: VehicleCosts { fixed: Some(200.), distance: 0.001, time: 0., ..create_default_vehicle_costs() },
+        shifts: vec![create_default_open_vehicle_shift()],
+        ..create_default_vehicle_type()
+    };
+    let problem = Problem {
+        plan: Plan {
+            jobs: (1..=6)
+                .map(|idx| {
+                    create_delivery_job_with_times(&format!("job{idx}"), (idx as f64 * 10., 0.), vec![(1000, 1100)], 0.)
+                })
+                .collect(),
+            ..create_empty_plan()
+        },
+        fleet: Fleet { vehicles: vec![limited, per_tour], ..create_default_fleet() },
+        objectives: Some(vec![Objective::MinimizeUnassigned { breaks: None }, Objective::MinimizeCost]),
+        ..create_empty_problem()
+    };
+    let matrix = create_matrix_from_problem(&problem);
+
+    let solution = solve_with_metaheuristic(problem, Some(vec![matrix]));
+
+    assert!(solution.unassigned.is_none());
+    assert_eq!(solution.tours.len(), 1);
+    assert_eq!(solution.tours[0].vehicle_id, "limited_1");
+    assert_eq!(solution.tours[0].statistic.duration, 60);
+}
