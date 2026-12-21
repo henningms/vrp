@@ -16,9 +16,19 @@ pub fn advance_departure_time(
     transport: &dyn TransportCost,
     consider_whole_tour: bool,
 ) {
-    let Some(new_departure_time) = try_advance_departure_time(route_ctx, transport, consider_whole_tour) else {
-        return;
-    };
+    if let Some(new_departure_time) = get_advanced_departure(route_ctx, activity, transport, consider_whole_tour) {
+        update_route_departure(route_ctx, activity, transport, new_departure_time);
+    }
+}
+
+/// Returns the departure [advance_departure_time] moves the route's start to, if any.
+pub(crate) fn get_advanced_departure(
+    route_ctx: &RouteContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    consider_whole_tour: bool,
+) -> Option<Timestamp> {
+    let new_departure_time = try_advance_departure_time(route_ctx, transport, consider_whole_tour)?;
     let route = route_ctx.route();
 
     let is_accepted = if transport.has_reserved_times(&route.actor) {
@@ -31,9 +41,7 @@ pub fn advance_departure_time(
         !transport.has_duration_offsets() || is_on_time_when_leaving_at(route, activity, transport, new_departure_time)
     };
 
-    if is_accepted {
-        update_route_departure(route_ctx, activity, transport, new_departure_time);
-    }
+    is_accepted.then_some(new_departure_time)
 }
 
 fn is_shorter_on_time_when_leaving_at(

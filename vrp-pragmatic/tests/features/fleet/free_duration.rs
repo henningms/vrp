@@ -343,6 +343,9 @@ fn keeps_required_break_and_time_windows_when_leaving_later() {
     assert_eq!(solution.tours.len(), 1);
     let activities = solution.tours[0].stops.iter().flat_map(|stop| stop.activities()).collect::<Vec<_>>();
     assert_eq!(activities.iter().filter(|activity| activity.activity_type == "break").count(), 1);
+    // the tour cannot leave later, so it pays for the waiting it has
+    let paid_duration = (solution.tours[0].statistic.duration as f64 - 100.).max(0.);
+    assert_eq!(solution.statistic.cost, 10. + paid_duration);
     assert_eq!(solution.statistic.cost, objective_cost);
 }
 
@@ -365,4 +368,36 @@ fn does_not_pay_for_waiting_which_leaving_later_removes() {
     assert_eq!(solution.tours[0].vehicle_id, "hourly_1");
     assert_eq!(solution.tours[0].statistic.duration, 60);
     assert_eq!(solution.statistic.cost, 40.);
+}
+
+#[test]
+fn does_not_pay_for_a_break_which_leaving_later_avoids() {
+    // leaving at 0, the vehicle takes its break while it waits for the jobs; leaving at 280, it has no break to take
+    // and costs 20, less than the per tour vehicle
+    let jobs = vec![
+        create_delivery_job_with_times("first", (10., 0.), vec![(300, 310)], 0.),
+        create_delivery_job_with_times("second", (20., 0.), vec![(300, 330)], 0.),
+    ];
+    let vehicle = VehicleType {
+        shifts: vec![VehicleShift {
+            breaks: Some(vec![VehicleBreak::Required {
+                time: VehicleRequiredBreakTime::ExactTime { earliest: format_time(50.), latest: format_time(80.) },
+                duration: 30.,
+            }]),
+            ..create_default_vehicle_shift()
+        }],
+        ..create_hourly_vehicle("hourly", 10., Some(30.))
+    };
+    let vehicles = vec![vehicle, create_per_tour_vehicle("per_tour", 50.)];
+
+    let (solution, objective_cost) = solve_with_objective_cost(create_problem(jobs, vehicles));
+
+    assert!(solution.unassigned.is_none());
+    assert_eq!(solution.tours.len(), 1);
+    let tour = &solution.tours[0];
+    assert_eq!(tour.type_id, "hourly");
+    assert!(parse_time(&tour.stops[0].schedule().departure) >= 280.);
+    assert_eq!(tour.statistic.duration, 40);
+    assert_eq!(solution.statistic.cost, 10. + 10.);
+    assert_eq!(solution.statistic.cost, objective_cost);
 }

@@ -41,7 +41,7 @@ pub fn update_route_schedule(route_ctx: &mut RouteContext, activity: &dyn Activi
     update_schedules(route_ctx, activity, transport);
     update_states(route_ctx, activity, transport);
     update_statistics(route_ctx, transport);
-    update_route_departure_slack(route_ctx);
+    update_route_departure_slack(route_ctx, activity, transport);
 }
 
 /// Updates route departure to the new one.

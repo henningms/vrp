@@ -8,7 +8,7 @@ use crate::format::solution::model::Timing;
 use crate::format::solution::*;
 use vrp_core::construction::enablers::{
     ReservedTimesIndex, count_tour_passengers, count_tour_runs, get_paid_duration, get_removable_waiting,
-    get_route_intervals,
+    get_route_intervals, is_removable_waiting_exact,
 };
 use vrp_core::construction::features::{JobDemandDimension, VehicleCapacityDimension};
 use vrp_core::construction::heuristics::UnassignmentInfo;
@@ -338,7 +338,10 @@ fn create_tour(
 
     if vehicle.dimens.get_vehicle_free_duration().is_some() {
         // NOTE the paid part depends on the duration of the whole tour, so it is not a sum over activities
-        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route, &tour) - get_removable_waiting(route));
+        // NOTE a tour whose departure is checked by re-timing it has left as late as it can already
+        let removable_waiting =
+            if is_removable_waiting_exact(&route.actor, transport) { get_removable_waiting(route) } else { 0. };
+        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route, &tour) - removable_waiting);
         tour.statistic.cost = with_tour_fees(distance_cost + paid_duration * vehicle.costs.per_driving_time);
     }
 

@@ -10,9 +10,10 @@
 #[path = "../../../tests/unit/construction/enablers/free_duration_test.rs"]
 mod free_duration_test;
 
+use crate::construction::enablers::{get_advanced_departure, get_end_when_leaving_at};
 use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::common::{Duration, TimeWindow, Timestamp};
-use crate::models::problem::{Vehicle, VehicleFreeDurationDimension};
+use crate::models::problem::{ActivityCost, Actor, TransportCost, Vehicle, VehicleFreeDurationDimension};
 use crate::models::solution::Route;
 use rosomaxa::prelude::Float;
 
@@ -34,25 +35,60 @@ pub fn get_removable_waiting(route: &Route) -> Duration {
     DepartureSlack::new(route).removable
 }
 
+/// Returns true when [get_removable_waiting] is what the departure optimisation removes from the actor's tours. With
+/// travel times which depend on the departure or with reserved times, a later departure changes the tour after it,
+/// so the tour has to be re-timed from it.
+pub fn is_removable_waiting_exact(actor: &Actor, transport: &dyn TransportCost) -> bool {
+    !transport.has_duration_offsets() && !transport.has_reserved_times(actor)
+}
+
 /// Caches what an insertion estimate needs to know about the removable waiting of a route whose vehicle has a free
 /// duration.
-pub(crate) fn update_route_departure_slack(route_ctx: &mut RouteContext) {
+pub(crate) fn update_route_departure_slack(
+    route_ctx: &mut RouteContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+) {
     if route_ctx.route().actor.vehicle.dimens.get_vehicle_free_duration().is_none() {
         return;
     }
 
+    let retimed = (!is_removable_waiting_exact(&route_ctx.route().actor, transport))
+        .then(|| get_retimed_removable_waiting(route_ctx, activity, transport));
+
     let (route, state) = route_ctx.as_mut();
-    state
-        .get_or_init_exclusive_tour_state::<DepartureSlackTourStateKey, DepartureSlack>(Default::default)
-        .update(route);
+    let slack = state.get_or_init_exclusive_tour_state::<DepartureSlackTourStateKey, DepartureSlack>(Default::default);
+    slack.update(route);
+    slack.retimed = retimed;
 }
 
-/// Returns the removable waiting of the route, see [get_removable_waiting].
+/// Returns the removable waiting of the route, see [get_removable_waiting], or as the tour re-timed from the advanced
+/// departure has it, see [is_removable_waiting_exact].
 pub(crate) fn get_route_removable_waiting(route_ctx: &RouteContext) -> Duration {
     match route_ctx.state().get_departure_slack() {
-        Some(slack) if slack.is_valid_for(route_ctx.route()) => slack.removable,
+        Some(slack) if slack.is_valid_for(route_ctx.route()) => slack.retimed.unwrap_or(slack.removable),
         _ => get_removable_waiting(route_ctx.route()),
     }
+}
+
+/// Returns how much shorter the tour gets when [advance_departure_time] moves its start.
+fn get_retimed_removable_waiting(
+    route_ctx: &RouteContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+) -> Duration {
+    let route = route_ctx.route();
+    let Some(duration) =
+        route.tour.start().zip(route.tour.end()).map(|(start, end)| end.schedule.departure - start.schedule.departure)
+    else {
+        return 0.;
+    };
+
+    get_advanced_departure(route_ctx, activity, transport, true)
+        .and_then(|departure| {
+            get_end_when_leaving_at(route, activity, transport, departure).map(|end| duration - (end - departure))
+        })
+        .unwrap_or(0.)
 }
 
 /// Describes an activity inserted after the tour activity at `index` for [estimate_removable_waiting].
@@ -79,11 +115,14 @@ impl InsertedActivity {
     }
 }
 
-/// Estimates the removable waiting of the route after an insertion. It is exact when travel times do not depend on
-/// the time of day, and when the next activity is not reached earlier than before.
+/// Estimates the removable waiting of the route after an insertion. It is exact when [is_removable_waiting_exact]
+/// holds and the next activity is not reached earlier than before.
 pub(crate) fn estimate_removable_waiting(route_ctx: &RouteContext, inserted: &InsertedActivity) -> Duration {
     match route_ctx.state().get_departure_slack() {
-        Some(slack) if slack.is_valid_for(route_ctx.route()) => slack.estimate(route_ctx.route(), inserted),
+        Some(slack) if slack.is_valid_for(route_ctx.route()) => {
+            let estimate = slack.estimate(route_ctx.route(), inserted);
+            slack.retimed.map_or(estimate, |retimed| retimed + estimate - slack.removable)
+        }
         _ => DepartureSlack::new(route_ctx.route()).estimate(route_ctx.route(), inserted),
     }
 }
@@ -128,6 +167,8 @@ struct DepartureSlack {
     /// The departure from the start the values belong to.
     departure: Timestamp,
     removable: Duration,
+    /// The removable waiting of the re-timed tour, when it differs, see [is_removable_waiting_exact].
+    retimed: Option<Duration>,
 }
 
 impl DepartureSlack {

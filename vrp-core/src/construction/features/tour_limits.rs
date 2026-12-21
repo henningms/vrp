@@ -10,7 +10,7 @@ use super::*;
 use crate::construction::enablers::*;
 use crate::models::common::{Distance, Duration, Timestamp};
 use crate::models::problem::{Actor, TransportCost, TravelTime};
-use crate::models::solution::{Activity, Route};
+use crate::models::solution::Activity;
 
 /// A function which returns activity size limit for a given actor.
 pub type ActivitySizeResolver = Arc<dyn Fn(&Actor) -> Option<usize> + Sync + Send>;
@@ -101,13 +101,6 @@ impl TravelLimitConstraint {
     }
 }
 
-/// Returns true when a tour over its duration limit can leave later by its removable waiting, see
-/// [get_removable_waiting], and stay on time: travel times do not depend on the departure, and no reserved time can
-/// move into the tour.
-fn can_leave_later(route: &Route, transport: &dyn TransportCost) -> bool {
-    !transport.has_duration_offsets() && !transport.has_reserved_times(&route.actor)
-}
-
 /// Estimates the waiting which leaving later removes from the tour after the insertion.
 fn estimate_removable_waiting_after(
     route_ctx: &RouteContext,
@@ -151,12 +144,13 @@ impl FeatureConstraint for TravelLimitConstraint {
                         let total_duration = curr_dur + change_duration;
                         // a tour over its limit leaves later, see TravelLimitState
                         let transport = self.transport.as_ref();
-                        let total_duration =
-                            if duration_limit < total_duration && can_leave_later(route_ctx.route(), transport) {
-                                total_duration - estimate_removable_waiting_after(route_ctx, activity_ctx, transport)
-                            } else {
-                                total_duration
-                            };
+                        let total_duration = if duration_limit < total_duration
+                            && is_removable_waiting_exact(&route_ctx.route().actor, transport)
+                        {
+                            total_duration - estimate_removable_waiting_after(route_ctx, activity_ctx, transport)
+                        } else {
+                            total_duration
+                        };
                         if duration_limit < total_duration {
                             return ConstraintViolation::skip(self.duration_code);
                         }
@@ -271,7 +265,7 @@ impl FeatureState for TravelLimitState {
         let (activity, transport) = (self.activity.as_ref(), self.transport.as_ref());
         let Some(limit_duration) = (self.tour_duration_limit_fn)(route.actor.as_ref()) else { return };
         let Some(departure) = route.tour.start().map(|start| start.schedule.departure) else { return };
-        if !can_leave_later(route, transport) {
+        if !is_removable_waiting_exact(&route.actor, transport) {
             return;
         }
 
