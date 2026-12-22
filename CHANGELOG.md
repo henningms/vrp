@@ -8,6 +8,8 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+## [1.51.0] 2026-12-22
+
 ### Added
 
 * vehicle `costs.freeDuration` (seconds): the `time` cost applies only to the part of a tour's duration above it, e.g.
