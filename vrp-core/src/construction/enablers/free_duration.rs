@@ -10,7 +10,7 @@
 #[path = "../../../tests/unit/construction/enablers/free_duration_test.rs"]
 mod free_duration_test;
 
-use crate::construction::enablers::{LimitDurationTourState, get_advanced_departure, get_end_when_leaving_at};
+use crate::construction::enablers::{LimitDurationTourState, get_advanced_departure_and_end, get_end_when_leaving_at};
 use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::common::{Duration, TimeWindow, Timestamp};
 use crate::models::problem::{ActivityCost, Actor, TransportCost, Vehicle, VehicleFreeDurationDimension};
@@ -87,9 +87,10 @@ fn get_retimed_removable_waiting(
         return 0.;
     };
 
-    get_advanced_departure(route_ctx, activity, transport, true)
-        .and_then(|departure| {
-            get_end_when_leaving_at(route, activity, transport, departure).map(|end| duration - (end - departure))
+    get_advanced_departure_and_end(route_ctx, activity, transport, true)
+        .and_then(|(departure, end)| {
+            end.or_else(|| get_end_when_leaving_at(route, activity, transport, departure))
+                .map(|end| duration - (end - departure))
         })
         .unwrap_or(0.)
 }

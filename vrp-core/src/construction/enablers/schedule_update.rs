@@ -77,19 +77,8 @@ fn update_schedules(route_ctx: &mut RouteContext, activity: &dyn ActivityCost, t
     });
 }
 
-/// Tells whether a tour which leaves its start at `departure` reaches every later activity by the end of its time
-/// window. The tour end's window closes with the shift.
-pub(crate) fn is_on_time_when_leaving_at(
-    route: &Route,
-    activity: &dyn ActivityCost,
-    transport: &dyn TransportCost,
-    departure: Timestamp,
-) -> bool {
-    get_end_when_leaving_at(route, activity, transport, departure).is_some()
-}
-
 /// Returns the departure from the last activity of a tour which leaves its start at `departure`, or `None` when an
-/// activity is reached after the end of its time window.
+/// activity is reached after the end of its time window. The tour end's window closes with the shift.
 pub(crate) fn get_end_when_leaving_at(
     route: &Route,
     activity: &dyn ActivityCost,

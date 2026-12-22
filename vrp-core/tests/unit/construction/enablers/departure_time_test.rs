@@ -402,7 +402,8 @@ fn is_late_when_service_or_waiting_at_a_stop_delays_the_next_leg_impl(
         .add_activity(ActivityBuilder::with_location_and_tw(20, TimeWindow::new(0., 35.)).build())
         .build();
 
-    let on_time = is_on_time_when_leaving_at(&route, &SimpleActivityCost::default(), &TestTransportCost::default(), 0.);
+    let on_time =
+        get_end_when_leaving_at(&route, &SimpleActivityCost::default(), &TestTransportCost::default(), 0.).is_some();
 
     assert_eq!(on_time, expected);
 }
@@ -446,10 +447,12 @@ fn advances_the_departure_with_reserved_times_only_when_shorter_and_on_time_impl
     update_route_schedule(&mut route_ctx, &activity, &transport);
     // the break takes the waiting from 80 to 100 and ten more seconds
     assert_eq!(route_ctx.route().tour.end().unwrap().schedule.departure, 110.);
+    let (advanced, end) = get_advanced_departure_and_end(&route_ctx, &activity, &transport, true).unwrap();
+    assert_eq!(end, get_end_when_leaving_at(route_ctx.route(), &activity, &transport, advanced));
 
     advance_departure_time(&mut route_ctx, &activity, &transport, true);
 
     let departure = route_ctx.route().tour.start().unwrap().schedule.departure;
     assert!((earliest..=latest).contains(&departure), "left at {departure}");
-    assert!(is_on_time_when_leaving_at(route_ctx.route(), &activity, &transport, departure));
+    assert!(get_end_when_leaving_at(route_ctx.route(), &activity, &transport, departure).is_some());
 }
