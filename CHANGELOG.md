@@ -8,6 +8,44 @@ are already published. So, I stick to it for now.
 
 ## [Unreleased]
 
+## [1.51.0] 2026-12-22
+
+### Added
+
+* vehicle `costs.freeDuration` (seconds): the `time` cost applies only to the part of a tour's duration above it, e.g.
+  for a contract which pays a minimum number of hours and an hourly rate beyond them. With `fixed`, a tour costs the
+  fixed amount plus `time` for its duration beyond `freeDuration`. The duration runs from the tour's departure to its
+  end, waiting and breaks included, less the waiting which a later departure removes, and each shift's tour counts on
+  its own. It is part of `minimize-cost` and of the reported tour and solution `statistic.cost`. An insertion is
+  estimated from the tour's duration before and after it, so a job which keeps the tour within the free duration
+  costs no time, and one which takes it past pays for the part beyond. Absent or `0` keeps costs and results
+  unchanged; a negative or non-finite value is rejected (E9309). In core, the value is the vehicle dimension
+  `VehicleFreeDuration` and `get_paid_duration` in `construction::enablers` gives the charged part of a duration.
+
+### Fixed
+
+* `limits.maxDuration`: a job which fits the limit only when the tour leaves later is accepted, and the tour's
+  departure moves later. Before, the waiting until the job counted against the limit, so a vehicle whose shift opens
+  long before its jobs took none of them, unless no other vehicle could. A vehicle whose travel times depend on the
+  departure time, with timestamped matrices, duration offsets or ferry crossings, or which has required breaks keeps
+  the old behaviour: a later departure changes its travel times or breaks, so the waiting it removes is not known
+  without re-timing the tour. In core, `TransportCost::has_time_dependent_durations` tells such travel times apart.
+* departure rescheduling of a vehicle with required breaks: the departure moves later only when the tour, re-timed
+  from it, is on time and shorter. When leaving as late as the waiting allows would drive through a break and make a
+  job late, a departure between the current one and that one which is on time is searched for by halving the interval,
+  to about a second. Before, the departure moved as far as the waiting allowed, which could make the tour late, e.g. a
+  break which fell into the waiting before a job moved into the drive to it.
+* departure rescheduling with travel times which depend on the departure: the check that the tour, re-timed from the
+  later departure, is on time now covers timestamped matrices as well as duration offsets and ferry crossings, and when
+  leaving as late as the waiting allows would make a job late, an on time departure between the current one and that
+  one is searched for in the same way. A tour which is late already may leave later as long as no job is reached
+  later than before. Before, a timestamped matrix moved the departure unchecked, which could make a job late, and a
+  rejected departure kept the tour at its earliest start.
+* a required break which falls into the drive from the start, and which the solution therefore takes at the start
+  before leaving, is written on the first stop and charged in `statistic.cost` also when the departure after it is
+  past the break's time. Before, such a break was left out of the solution and its cost, which the objective charged.
+  In core, `Tour::reserved_before_departure` keeps the reserved time moved before the departure.
+
 ## [1.50.1] 2026-12-21
 
 ### Fixed

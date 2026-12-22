@@ -1429,6 +1429,44 @@ fn per_passenger_cost_is_part_of_the_cost_delta_and_the_written_solution() {
     assert_eq!(tour_cost(&with_fee) - tour_cost(&without_fee), 500.);
 }
 
+fn create_free_duration_context(free_duration: Option<Float>) -> FeasibilityContext {
+    let vehicle = create_vehicle_with_capacity("my_vehicle", vec![10]);
+    let costs = VehicleCosts { distance: 0., time: 1., free_duration, ..vehicle.costs.clone() };
+    let vehicle = VehicleType { costs, ..vehicle };
+    let job = create_delivery_job("job1", (1.0, 0.0));
+    let candidate_location = Location::Coordinate { lat: 2.0, lng: 0.0 };
+    let extra = [candidate_location];
+    let (problem, matrix) = build_problem_and_matrix_with_extra(vec![vehicle], vec![job], &extra);
+    let solution_json =
+        build_solution_json("my_vehicle_1", "my_vehicle", (0.0, 0.0), vec![("job1", "delivery", (1.0, 0.0))], 10);
+
+    FeasibilityContext::new(problem, vec![matrix], &solution_json, &extra).expect("cannot build context")
+}
+
+#[test]
+fn free_duration_is_part_of_the_cost_delta_and_the_written_solution() {
+    // the saved tour takes 3 with the service, the candidate makes it 6
+    let candidate = create_delivery_job("candidate1", (2.0, 0.0));
+    let cost_delta = |ctx: &FeasibilityContext| {
+        ctx.check_job(&candidate).expect("check_job failed").vehicles[0].cost_delta.expect("no cost delta")
+    };
+    let tour_cost = |ctx: &FeasibilityContext| {
+        let solution: Solution = serde_json::from_str(&ctx.to_solution_json().unwrap()).unwrap();
+        solution.tours[0].statistic.cost
+    };
+    let (mut free, mut paid) = (create_free_duration_context(Some(4.)), create_free_duration_context(None));
+
+    assert_eq!(cost_delta(&paid) - cost_delta(&free), 3. - 2.);
+    assert_eq!(tour_cost(&paid), 10. + 3.);
+    assert_eq!(tour_cost(&free), 10.);
+
+    free.accept_job(&candidate).expect("cannot accept candidate");
+    paid.accept_job(&candidate).expect("cannot accept candidate");
+
+    assert_eq!(tour_cost(&paid), 10. + 6.);
+    assert_eq!(tour_cost(&free), 10. + 2.);
+}
+
 #[test]
 fn refuses_a_candidate_with_invalid_passengers() {
     let ctx = create_per_passenger_context(Some(100.));

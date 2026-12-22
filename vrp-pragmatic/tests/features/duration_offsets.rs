@@ -184,3 +184,61 @@ fn reads_the_documented_duration_offsets_example() {
     assert_eq!(at("2026-10-22T09:04:00Z"), 840.);
     assert_eq!(at("2026-10-22T09:10:00Z"), 600.);
 }
+
+#[test]
+fn does_not_charge_a_free_duration_vehicle_for_waiting_which_leaving_later_removes() {
+    // leaving at 06:00, the vehicle reaches the job at 06:10 and waits until 10:00. The rush hour delay is over by
+    // 09:08, so it leaves at 09:50 instead and its 1200 s stay within the free duration: it costs 10, less than the
+    // per tour vehicle
+    let costs = |fixed: f64, distance: f64, time: f64, free_duration: Option<f64>| VehicleCosts {
+        fixed: Some(fixed),
+        distance,
+        time,
+        free_duration,
+        ..create_default_vehicle_costs()
+    };
+    let vehicle = |type_id: &str, costs: VehicleCosts| VehicleType {
+        type_id: type_id.to_string(),
+        vehicle_ids: vec![format!("{type_id}_1")],
+        costs,
+        shifts: vec![VehicleShift {
+            start: create_shift_start(Location::Reference { index: 0 }, clock(6., 0.), None),
+            end: Some(ShiftEnd {
+                earliest: None,
+                latest: format_time(clock(23., 0.)),
+                location: Location::Reference { index: 0 },
+            }),
+            ..create_default_open_vehicle_shift()
+        }],
+        ..create_default_vehicle_type()
+    };
+    let problem = Problem {
+        plan: Plan {
+            jobs: vec![create_job_at_index("job1", 1, (clock(10., 0.), clock(10., 30.)))],
+            ..create_empty_plan()
+        },
+        fleet: Fleet {
+            vehicles: vec![
+                vehicle("hourly", costs(10., 0., 0.01, Some(1800.))),
+                vehicle("per_tour", costs(50., 0.001, 0., None)),
+            ],
+            ..create_default_fleet()
+        },
+        objectives: Some(vec![Objective::MinimizeUnassigned { breaks: None }, Objective::MinimizeCost]),
+        ..create_empty_problem()
+    };
+    let matrix = set_duration_offsets(
+        create_matrix(vec![0, 600, 600, 0]),
+        vec![create_rush_hour_offset_profile()],
+        &[(0, 1, 1)],
+    );
+
+    let solution = solve_with_metaheuristic(problem, Some(vec![matrix]));
+
+    assert!(solution.unassigned.is_none());
+    assert_eq!(solution.tours.len(), 1);
+    let tour = &solution.tours[0];
+    assert_eq!(tour.type_id, "hourly");
+    assert_eq!(tour.statistic.duration, 1200);
+    assert_eq!(tour.statistic.cost, 10.);
+}

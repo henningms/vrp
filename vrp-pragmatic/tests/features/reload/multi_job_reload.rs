@@ -74,6 +74,7 @@ fn can_properly_handle_load_without_capacity_violation() {
                     time: 0.003,
                     per_run: None,
                     per_passenger: None,
+                    free_duration: None,
                 },
                 shifts: vec![VehicleShift {
                     reloads: Some(vec![

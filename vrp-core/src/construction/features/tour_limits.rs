@@ -8,8 +8,9 @@ use std::cmp::Ordering;
 
 use super::*;
 use crate::construction::enablers::*;
-use crate::models::common::{Distance, Duration};
-use crate::models::problem::{Actor, TransportCost};
+use crate::models::common::{Distance, Duration, Timestamp};
+use crate::models::problem::{Actor, TransportCost, TravelTime};
+use crate::models::solution::Activity;
 
 /// A function which returns activity size limit for a given actor.
 pub type ActivitySizeResolver = Arc<dyn Fn(&Actor) -> Option<usize> + Sync + Send>;
@@ -100,6 +101,29 @@ impl TravelLimitConstraint {
     }
 }
 
+/// Estimates the waiting which leaving later removes from the tour after the insertion.
+fn estimate_removable_waiting_after(
+    route_ctx: &RouteContext,
+    activity_ctx: &ActivityContext,
+    transport: &dyn TransportCost,
+) -> Duration {
+    let route = route_ctx.route();
+    if !can_leave_later(route) {
+        return 0.;
+    }
+
+    let ActivityContext { prev, target, next, .. } = activity_ctx;
+    let arrive = |from: &Activity, to: &Activity, departure: Timestamp| {
+        departure + transport.duration(route, from.place.location, to.place.location, TravelTime::Departure(departure))
+    };
+
+    let arrival_at_target = arrive(prev, target, prev.schedule.departure);
+    let departure_from_target = arrival_at_target.max(target.place.time.start) + target.place.duration;
+    let arrival_at_next = next.map(|next| arrive(target, next, departure_from_target));
+
+    estimate_removable_waiting(route_ctx, &InsertedActivity::new(activity_ctx, arrival_at_target, arrival_at_next))
+}
+
 impl FeatureConstraint for TravelLimitConstraint {
     fn evaluate(&self, move_ctx: &MoveContext<'_>) -> Option<ConstraintViolation> {
         match move_ctx {
@@ -122,6 +146,15 @@ impl FeatureConstraint for TravelLimitConstraint {
                     if let Some(duration_limit) = tour_duration_limit {
                         let curr_dur = route_ctx.state().get_total_duration().copied().unwrap_or(0.);
                         let total_duration = curr_dur + change_duration;
+                        // a tour over its limit leaves later, see TravelLimitState
+                        let transport = self.transport.as_ref();
+                        let total_duration = if duration_limit < total_duration
+                            && is_removable_waiting_exact(&route_ctx.route().actor, transport)
+                        {
+                            total_duration - estimate_removable_waiting_after(route_ctx, activity_ctx, transport)
+                        } else {
+                            total_duration
+                        };
                         if duration_limit < total_duration {
                             return ConstraintViolation::skip(self.duration_code);
                         }
@@ -230,11 +263,32 @@ impl FeatureState for TravelLimitState {
         true
     }
 
-    fn accept_insertion(&self, _: &mut SolutionContext, _: usize, _: &Job) {}
+    fn accept_insertion(&self, solution_ctx: &mut SolutionContext, route_index: usize, _: &Job) {
+        let route_ctx = &mut solution_ctx.routes[route_index];
+        let route = route_ctx.route();
+        let (activity, transport) = (self.activity.as_ref(), self.transport.as_ref());
+        let Some(limit_duration) = (self.tour_duration_limit_fn)(route.actor.as_ref()) else { return };
+        let Some(departure) = route.tour.start().map(|start| start.schedule.departure) else { return };
+        if !is_removable_waiting_exact(&route.actor, transport) {
+            return;
+        }
+
+        // the constraint accepted the job as if the tour left as late as it can
+        let is_over_limit = get_end_when_leaving_at(route, activity, transport, departure)
+            .is_some_and(|end| end - departure > limit_duration);
+        if is_over_limit {
+            update_route_schedule(route_ctx, activity, transport);
+            advance_departure_time(route_ctx, activity, transport, true);
+        }
+    }
 
     fn accept_route_state(&self, route_ctx: &mut RouteContext) {
         if let Some(limit_duration) = (self.tour_duration_limit_fn)(route_ctx.route().actor.as_ref()) {
             route_ctx.state_mut().set_limit_duration(limit_duration);
+            // the schedule update caches the departure slack only once it sees the limit; a free duration has its own
+            if route_ctx.route().actor.vehicle.dimens.get_vehicle_free_duration().is_none() {
+                update_route_departure_slack(route_ctx, self.activity.as_ref(), self.transport.as_ref());
+            }
         }
     }
 

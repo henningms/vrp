@@ -1,3 +1,4 @@
+use crate::construction::enablers::{take_back_reserved_time_before_departure, update_route_departure_slack};
 use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::OP_START_MSG;
 use crate::models::common::{Cost, Distance, Duration, Location, Schedule, Timestamp};
@@ -37,9 +38,11 @@ impl ScheduleStateAccess for RouteState {
 
 /// Updates route schedule data.
 pub fn update_route_schedule(route_ctx: &mut RouteContext, activity: &dyn ActivityCost, transport: &dyn TransportCost) {
+    take_back_reserved_time_before_departure(route_ctx.route_mut());
     update_schedules(route_ctx, activity, transport);
     update_states(route_ctx, activity, transport);
     update_statistics(route_ctx, transport);
+    update_route_departure_slack(route_ctx, activity, transport);
 }
 
 /// Updates route departure to the new one.
@@ -49,6 +52,7 @@ pub fn update_route_departure(
     transport: &dyn TransportCost,
     new_departure_time: Timestamp,
 ) {
+    route_ctx.route_mut().tour.set_reserved_before_departure(0.);
     let start = route_ctx.route_mut().tour.get_mut(0).unwrap();
     start.schedule.departure = new_departure_time;
 
@@ -75,14 +79,15 @@ fn update_schedules(route_ctx: &mut RouteContext, activity: &dyn ActivityCost, t
     });
 }
 
-/// Tells whether a tour which leaves its start at `departure` reaches every later activity by the end of its time
-/// window. The tour end's window closes with the shift.
-pub(crate) fn is_on_time_when_leaving_at(
+/// Returns the departure from the last activity of a tour which leaves its start at `departure`, or `None` when an
+/// activity is reached after the end of its time window and later than at the current departure: a tour which is late
+/// already may leave later as long as no activity becomes later. The tour end's window closes with the shift.
+pub(crate) fn get_end_when_leaving_at(
     route: &Route,
     activity: &dyn ActivityCost,
     transport: &dyn TransportCost,
     departure: Timestamp,
-) -> bool {
+) -> Option<Timestamp> {
     let start = route.tour.start().unwrap();
 
     route
@@ -92,9 +97,11 @@ pub(crate) fn is_on_time_when_leaving_at(
         .try_fold((start.place.location, departure), |previous, a| {
             let schedule = schedule_after(route, activity, transport, previous, a);
 
-            (schedule.arrival <= a.place.time.end).then_some((a.place.location, schedule.departure))
+            let latest_arrival = a.place.time.end.max(a.schedule.arrival);
+
+            (schedule.arrival <= latest_arrival).then_some((a.place.location, schedule.departure))
         })
-        .is_some()
+        .map(|(_, end)| end)
 }
 
 /// Schedules `a` when the vehicle leaves `from` for it at `departure`.

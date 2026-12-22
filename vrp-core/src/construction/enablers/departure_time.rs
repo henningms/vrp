@@ -6,6 +6,7 @@ use crate::construction::enablers::*;
 use crate::construction::heuristics::RouteContext;
 use crate::models::common::Timestamp;
 use crate::models::problem::{ActivityCost, TransportCost, TravelTime};
+use crate::models::solution::Route;
 use rosomaxa::prelude::Float;
 
 /// Tries to move forward route's departure time.
@@ -15,14 +16,88 @@ pub fn advance_departure_time(
     transport: &dyn TransportCost,
     consider_whole_tour: bool,
 ) {
-    // the clamp's backward bound holds only up to rounding, and a ferry's arrival lookup can be optimistic, so under
-    // offsets the start moves only when the whole tour, re-timed from it, is still on time
-    if let Some(new_departure_time) = try_advance_departure_time(route_ctx, transport, consider_whole_tour)
-        && (!transport.has_duration_offsets()
-            || is_on_time_when_leaving_at(route_ctx.route(), activity, transport, new_departure_time))
-    {
+    if let Some(new_departure_time) = get_advanced_departure(route_ctx, activity, transport, consider_whole_tour) {
         update_route_departure(route_ctx, activity, transport, new_departure_time);
     }
+}
+
+/// Returns the departure [advance_departure_time] moves the route's start to, if any.
+pub(crate) fn get_advanced_departure(
+    route_ctx: &RouteContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    consider_whole_tour: bool,
+) -> Option<Timestamp> {
+    get_advanced_departure_and_end(route_ctx, activity, transport, consider_whole_tour).map(|(departure, _)| departure)
+}
+
+/// Returns the departure [advance_departure_time] moves the route's start to, if any, with the departure from the
+/// last activity of the tour re-timed from it when the departure was checked by re-timing the tour.
+pub(crate) fn get_advanced_departure_and_end(
+    route_ctx: &RouteContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    consider_whole_tour: bool,
+) -> Option<(Timestamp, Option<Timestamp>)> {
+    let new_departure_time = try_advance_departure_time(route_ctx, transport, consider_whole_tour)?;
+    let route = route_ctx.route();
+
+    // the advance is computed from the waiting of the current schedule, but a later start can move a reserved time
+    // into the tour or out of it, so the start moves only when the tour, re-timed from it, is on time and shorter
+    let must_be_shorter = transport.has_reserved_times(&route.actor);
+
+    // the advance is computed from travel times at the current departure, the clamp's backward bound holds only up to
+    // rounding, and a ferry's arrival lookup can be optimistic, so with travel times which depend on the departure the
+    // start moves only when the whole tour, re-timed from it, is still on time
+    if !must_be_shorter && !transport.has_time_dependent_durations() {
+        return Some((new_departure_time, None));
+    }
+
+    get_on_time_departure(route, activity, transport, new_departure_time, must_be_shorter)
+        .map(|(departure, end)| (departure, Some(end)))
+}
+
+/// How many times [get_on_time_departure] halves the interval: a day to about a second.
+const MAX_DEPARTURE_BISECTIONS: usize = 17;
+
+/// Returns the candidate departure, or, when the tour re-timed from it is late, or no shorter when it must be, a later
+/// departure than the current one which is accepted, with the departure from the tour's last activity. A reserved
+/// time or a travel time which depends on the departure makes the tour late only for some departures, e.g. a break
+/// which falls into the waiting before a job but into the drive to it when leaving later, so the departure is
+/// searched between the current one and the candidate.
+fn get_on_time_departure(
+    route: &Route,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    candidate: Timestamp,
+    must_be_shorter: bool,
+) -> Option<(Timestamp, Timestamp)> {
+    let (start, end) = route.tour.start().zip(route.tour.end())?;
+    let (current, duration) = (start.schedule.departure, end.schedule.departure - start.schedule.departure);
+    let get_accepted_end = |departure: Timestamp| {
+        get_end_when_leaving_at(route, activity, transport, departure)
+            .filter(|&end| !must_be_shorter || end - departure < duration)
+    };
+
+    if let Some(end) = get_accepted_end(candidate) {
+        return Some((candidate, end));
+    }
+
+    // a departure on a whole second, as the times of a problem are, keeps the reported schedule and cost exact
+    let (mut accepted, mut rejected) = ((current, None), candidate);
+    for _ in 0..MAX_DEPARTURE_BISECTIONS {
+        let middle = (accepted.0 + (rejected - accepted.0) / 2.).floor();
+        if middle <= accepted.0 {
+            break;
+        }
+
+        match get_accepted_end(middle) {
+            Some(end) => accepted = (middle, Some(end)),
+            None => rejected = middle,
+        }
+    }
+
+    accepted.1.map(|end| (accepted.0, end))
 }
 
 /// Tries to move backward route's departure time.

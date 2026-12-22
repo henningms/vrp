@@ -40,6 +40,21 @@ A vehicle types are defined by `fleet.vehicles` property and their schema has th
 ```json
 "costs": { "fixed": 10, "distance": 0.002, "time": 0.004, "perPassenger": 25 }
 ```
+    - **freeDuration** (optional): a tour duration in seconds for which `time` is not charged, e.g. for a contract which
+      pays a minimum number of hours and an hourly rate beyond them. A tour then costs `time` only for the part of its
+      duration above `freeDuration`, so adding a job to a tour which stays within it costs no time, and a job which
+      takes the tour past it pays for the part beyond. The tour duration runs from the departure to the end of the tour,
+      waiting and breaks included, but not the waiting which leaving later removes: a tour is charged as if it left as
+      late as its jobs' time windows and `start.latest` allow, as the reported schedule does. Each shift's tour is
+      counted on its own. A break taken at the start before leaving counts in the paid duration, though the reported
+      tour duration starts at the departure after it. Together with `fixed`, a tour costs the fixed amount plus `time`
+      for the duration beyond `freeDuration`; `distance` and the other costs are charged as usual. It is a part of the
+      `minimize-cost` objective and of the reported cost. It must not be negative, and `0` or no `freeDuration` charges
+      the whole duration. Keep a `distance` cost: within `freeDuration` a longer tour costs no more time, so the
+      distance is what makes the solver choose the shorter one
+```json
+"costs": { "fixed": 400, "distance": 0.0005, "time": 0.025, "freeDuration": 14400 }
+```
 
 - **shifts** (required): specify one or more vehicle shift. See detailed description below.
 
@@ -55,7 +70,9 @@ A vehicle types are defined by `fleet.vehicles` property and their schema has th
 
 - **limits** (optional): vehicle limits. There are two:
     
-    - **maxDuration** (optional): max tour duration
+    - **maxDuration** (optional): max tour duration. A tour which would exceed it leaves later when that removes
+      enough waiting, unless its travel times depend on the departure time, with timestamped matrices, duration offsets
+      or ferry crossings, or it has required breaks
     - **maxDistance** (optional): max tour distance
     - **tourSize** (optional): max amount of activities in the tour (without departure/arrival). Please note, that
       clustered activities are counted as one in case of vicinity clustering.
@@ -141,3 +158,4 @@ Each shift can have the following properties:
 * [E1308 invalid vehicle reload resource](../errors/index.md#e1308)
 * [E9306 invalid per-run cost](../errors/index.md#e9306)
 * [E9308 invalid per-passenger cost](../errors/index.md#e9308)
+* [E9309 invalid free duration](../errors/index.md#e9309)

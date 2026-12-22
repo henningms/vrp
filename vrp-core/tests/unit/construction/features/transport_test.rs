@@ -1004,3 +1004,245 @@ mod per_passenger_cost {
         assert_eq!(passengers_of(constraint.merge(single(None), single(None))), None);
     }
 }
+
+mod free_duration {
+    use super::*;
+    use crate::construction::enablers::{TotalDurationTourState, advance_departure_time, recede_departure_time};
+    use crate::helpers::construction::heuristics::TestInsertionContextBuilder;
+    use crate::models::problem::VehicleFreeDurationDimension;
+    use crate::models::solution::Activity;
+
+    const FIXED: Cost = 1000.;
+    const PER_DISTANCE: Cost = 3.;
+    const PER_TIME: Cost = 2.;
+
+    struct Tour {
+        free_duration: Option<Duration>,
+        has_end: bool,
+        activities: Vec<Activity>,
+    }
+
+    fn create_feature() -> Feature {
+        TransportFeatureBuilder::new("transport")
+            .set_violation_code(VIOLATION_CODE)
+            .set_transport_cost(TestTransportCost::new_shared())
+            .set_activity_cost(TestActivityCost::new_shared())
+            .build_minimize_cost()
+            .unwrap()
+    }
+
+    fn costs() -> Costs {
+        Costs {
+            fixed: FIXED,
+            per_distance: PER_DISTANCE,
+            per_driving_time: PER_TIME,
+            per_waiting_time: PER_TIME,
+            per_service_time: PER_TIME,
+        }
+    }
+
+    fn activity(location: Location, time: (Timestamp, Timestamp)) -> Activity {
+        ActivityBuilder::with_location_tw_and_duration(location, TimeWindow::new(time.0, time.1), 5.).build()
+    }
+
+    fn any_time(location: Location) -> Activity {
+        activity(location, (0., 1000.))
+    }
+
+    /// A scheduled route which starts at 0 at time 0 and ends at 0, or at its last activity.
+    fn create_route(tour: Tour) -> RouteContext {
+        let Tour { free_duration, has_end, activities } = tour;
+        let mut vehicle = TestVehicleBuilder::default();
+        vehicle.id("v1").details(vec![create_detail((Some(0), has_end.then_some(0)), Some((0., 1000.)))]);
+        if let Some(free_duration) = free_duration {
+            vehicle.dimens_mut().set_vehicle_free_duration(free_duration);
+        }
+        let vehicle = Vehicle { costs: costs(), ..vehicle.build() };
+        let fleet =
+            FleetBuilder::default().add_driver(test_driver_with_costs(empty_costs())).add_vehicle(vehicle).build();
+
+        let mut route_ctx = RouteContextBuilder::default()
+            .with_route(RouteBuilder::default().with_vehicle(&fleet, "v1").add_activities(activities).build())
+            .build();
+        create_feature().state.unwrap().accept_route_state(&mut route_ctx);
+
+        route_ctx
+    }
+
+    fn fitness_of(route_ctx: &RouteContext) -> Cost {
+        let insertion_ctx = TestInsertionContextBuilder::default().with_routes(vec![route_ctx.deep_copy()]).build();
+        create_feature().objective.unwrap().fitness(&insertion_ctx)
+    }
+
+    /// Estimates inserting `target` after the tour activity at `index`.
+    fn estimate(route_ctx: &RouteContext, target: &Activity, index: usize) -> Cost {
+        let solution_ctx = TestInsertionContextBuilder::default().build().solution;
+        let tour = &route_ctx.route().tour;
+        let activity_ctx = ActivityContext { index, prev: tour.get(index).unwrap(), target, next: tour.get(index + 1) };
+
+        create_feature().objective.unwrap().estimate(&MoveContext::activity(&solution_ctx, route_ctx, &activity_ctx))
+    }
+
+    /// Inserts `target` after the tour activity at `index` and returns how much the total cost changes.
+    fn insert(route_ctx: &RouteContext, target: &Activity, index: usize) -> Cost {
+        let mut changed = route_ctx.deep_copy();
+        changed.route_mut().tour.insert_at(target.deep_copy(), index + 1);
+        create_feature().state.unwrap().accept_route_state(&mut changed);
+
+        fitness_of(&changed) - fitness_of(route_ctx)
+    }
+
+    parameterized_test! {charges_time_above_free_duration, (free_duration, expected_paid), {
+        charges_time_above_free_duration_impl(free_duration, expected_paid);
+    }}
+
+    // the waiting until 40 is paid only without a free duration, as leaving later removes it
+    charges_time_above_free_duration! {
+        case01_absent: (None, 65.),
+        case02_longer_than_tour: (Some(100.), 0.),
+        case03_as_long_as_tour: (Some(45.), 0.),
+        case04_shorter_than_tour: (Some(30.), 15.),
+    }
+
+    fn charges_time_above_free_duration_impl(free_duration: Option<Duration>, expected_paid: Duration) {
+        // drives 20 to 20, waits until 40, serves for 5 and drives 20 back
+        let route_ctx =
+            create_route(Tour { free_duration, has_end: true, activities: vec![activity(20, (40., 1000.))] });
+
+        assert_eq!(route_ctx.state().get_total_duration().copied(), Some(65.));
+        assert_eq!(fitness_of(&route_ctx), FIXED + 40. * PER_DISTANCE + expected_paid * PER_TIME);
+    }
+
+    parameterized_test! {can_estimate_insertion_around_threshold, (free_duration, expected_paid), {
+        can_estimate_insertion_around_threshold_impl(free_duration, expected_paid);
+    }}
+
+    // the tour takes 25 before and 45 after the insertion
+    can_estimate_insertion_around_threshold! {
+        case01_stays_below: (100., 0.),
+        case02_reaches_threshold: (45., 0.),
+        case03_goes_past_threshold: (30., 15.),
+        case04_starts_at_threshold: (25., 20.),
+        case05_starts_above: (10., 20.),
+    }
+
+    fn can_estimate_insertion_around_threshold_impl(free_duration: Duration, expected_paid: Duration) {
+        let route_ctx =
+            create_route(Tour { free_duration: Some(free_duration), has_end: true, activities: vec![any_time(10)] });
+        let detour = 15.;
+        let target =
+            ActivityBuilder::with_location_tw_and_duration(10, TimeWindow::new(0., 1000.), 5. + detour).build();
+
+        assert_eq!(estimate(&route_ctx, &target, 1), expected_paid * PER_TIME);
+        assert_eq!(insert(&route_ctx, &target, 1), expected_paid * PER_TIME);
+    }
+
+    parameterized_test! {estimate_is_the_change_of_the_total_cost, (has_end, activities, target), {
+        estimate_is_the_change_of_the_total_cost_impl(has_end, activities, target);
+    }}
+
+    estimate_is_the_change_of_the_total_cost! {
+        case01_no_waiting: (true, vec![any_time(10), any_time(20)], any_time(15)),
+        case02_detour: (true, vec![any_time(10), any_time(20)], any_time(30)),
+        case03_absorbed_by_waiting_at_next: (true, vec![any_time(10), activity(20, (100., 1000.))], any_time(30)),
+        case04_partly_absorbed_by_waiting_at_next: (true, vec![any_time(10), activity(20, (40., 1000.))], any_time(30)),
+        case05_absorbed_by_later_waiting:
+            (true, vec![any_time(10), any_time(20), activity(20, (100., 1000.))], any_time(30)),
+        case06_partly_absorbed_by_later_waiting:
+            (true, vec![any_time(10), any_time(20), activity(20, (45., 1000.))], any_time(30)),
+        case07_waits_at_target: (true, vec![any_time(10), any_time(20)], activity(15, (60., 1000.))),
+        case08_open_end: (false, vec![any_time(10), any_time(20)], any_time(30)),
+        case09_open_end_with_waiting: (false, vec![any_time(10), activity(20, (45., 1000.))], any_time(30)),
+        case10_leading_waiting: (true, vec![activity(10, (100., 1000.)), any_time(20)], any_time(30)),
+        case11_leading_waiting_at_target:
+            (true, vec![activity(10, (100., 120.)), any_time(20)], activity(15, (50., 1000.))),
+        case12_leading_waiting_bound_by_window:
+            (true, vec![activity(10, (100., 105.)), activity(20, (200., 1000.))], any_time(30)),
+        case13_detour_takes_leading_waiting:
+            (true, vec![activity(10, (30., 1000.)), activity(20, (100., 110.))], any_time(30)),
+        case14_open_end_leading_waiting: (false, vec![activity(10, (100., 1000.))], activity(20, (150., 160.))),
+    }
+
+    fn estimate_is_the_change_of_the_total_cost_impl(has_end: bool, activities: Vec<Activity>, target: Activity) {
+        for free_duration in (1..=40).map(|step| step as Duration * 5.) {
+            let activities = activities.iter().map(|activity| activity.deep_copy()).collect::<Vec<_>>();
+            let positions = 0..=activities.len();
+            let route_ctx = create_route(Tour { free_duration: Some(free_duration), has_end, activities });
+
+            for index in positions {
+                assert_eq!(
+                    estimate(&route_ctx, &target, index),
+                    insert(&route_ctx, &target, index),
+                    "free duration: {free_duration}, index: {index}"
+                );
+            }
+        }
+    }
+
+    parameterized_test! {can_estimate_first_insertion, (has_end, free_duration, expected_paid), {
+        can_estimate_first_insertion_impl(has_end, free_duration, expected_paid);
+    }}
+
+    // the tour drives 10 there and serves for 5, and drives 10 back when it has an end
+    can_estimate_first_insertion! {
+        case01_below: (true, Some(100.), 0.),
+        case02_past_threshold: (true, Some(20.), 5.),
+        case03_absent: (true, None, 25.),
+        case04_open_end_below: (false, Some(100.), 0.),
+        case05_open_end_past_threshold: (false, Some(10.), 5.),
+        case06_open_end_absent: (false, None, 15.),
+    }
+
+    fn can_estimate_first_insertion_impl(has_end: bool, free_duration: Option<Duration>, expected_paid: Duration) {
+        let route_ctx = create_route(Tour { free_duration, has_end, activities: vec![] });
+        let distance = if has_end { 20. } else { 10. };
+
+        assert_eq!(estimate(&route_ctx, &any_time(10), 0), distance * PER_DISTANCE + expected_paid * PER_TIME);
+    }
+
+    #[test]
+    fn estimates_first_insertion_from_the_latest_departure() {
+        let route_ctx = create_route(Tour { free_duration: Some(20.), has_end: true, activities: vec![] });
+        let target = activity(10, (100., 1000.));
+
+        assert_eq!(estimate(&route_ctx, &target, 0), estimate(&route_ctx, &any_time(10), 0));
+        assert_eq!(estimate(&route_ctx, &target, 0), 20. * PER_DISTANCE + 5. * PER_TIME);
+    }
+
+    #[test]
+    fn departure_does_not_change_the_paid_time() {
+        let mut route_ctx = create_route(Tour {
+            free_duration: Some(30.),
+            has_end: true,
+            activities: vec![activity(20, (300., 400.)), any_time(20)],
+        });
+        let (activity, transport) = (TestActivityCost::default(), TestTransportCost::default());
+        let cost = FIXED + 40. * PER_DISTANCE + (50. - 30.) * PER_TIME;
+        assert_eq!(route_ctx.state().get_total_duration().copied(), Some(330.));
+        assert_eq!(fitness_of(&route_ctx), cost);
+
+        advance_departure_time(&mut route_ctx, &activity, &transport, true);
+        assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, 280.);
+        assert_eq!(fitness_of(&route_ctx), cost);
+
+        // it leaves as much earlier as it could arrive later
+        recede_departure_time(&mut route_ctx, &activity, &transport);
+        assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, 180.);
+        assert_eq!(fitness_of(&route_ctx), cost);
+    }
+
+    #[test]
+    fn charges_driver_time_from_the_start() {
+        let mut vehicle = TestVehicleBuilder::default();
+        vehicle.id("v1").dimens_mut().set_vehicle_free_duration(100.);
+        let fleet = FleetBuilder::default().add_driver(test_driver()).add_vehicle(vehicle.build()).build();
+        let mut route_ctx = RouteContextBuilder::default()
+            .with_route(RouteBuilder::default().with_vehicle(&fleet, "v1").add_activity(any_time(10)).build())
+            .build();
+        create_feature().state.unwrap().accept_route_state(&mut route_ctx);
+
+        // the vehicle pays the distance only, the driver the distance and the time
+        assert_eq!(fitness_of(&route_ctx), 20. + (20. + 25.));
+        assert_eq!(estimate(&route_ctx, &any_time(20), 1), insert(&route_ctx, &any_time(20), 1));
+    }
+}

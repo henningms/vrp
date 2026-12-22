@@ -152,6 +152,7 @@ fn can_handle_properly_invalid_break_removal() {
                         time: 0.003,
                         per_run: None,
                         per_passenger: None,
+                        free_duration: None,
                     },
                     shifts: vec![VehicleShift {
                         start: ShiftStart {

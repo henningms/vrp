@@ -434,6 +434,11 @@ pub struct VehicleCosts {
     /// Cost per passenger of every job the vehicle's tour serves: each job is charged once, for its `passengers`.
     #[serde(rename = "perPassenger", skip_serializing_if = "Option::is_none")]
     pub per_passenger: Option<Float>,
+
+    /// Duration of a tour, in seconds, for which the time cost is not charged: `time` applies only to the part of
+    /// the tour duration above it.
+    #[serde(rename = "freeDuration", skip_serializing_if = "Option::is_none")]
+    pub free_duration: Option<Float>,
 }
 
 /// Specifies vehicle shift start.

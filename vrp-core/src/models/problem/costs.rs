@@ -3,6 +3,7 @@
 mod costs_test;
 
 use crate::models::common::*;
+use crate::models::problem::Actor;
 use crate::models::solution::{Activity, Route};
 use rosomaxa::prelude::{Float, GenericError, GenericResult};
 use rosomaxa::utils::CollectGroupBy;
@@ -108,6 +109,18 @@ pub trait TransportCost: Send + Sync {
     /// Returns true when durations carry duration offsets keyed by the departure time; departure optimisation and
     /// the ferry-aware transport then re-time what they would otherwise read once.
     fn has_duration_offsets(&self) -> bool {
+        false
+    }
+
+    /// Returns true when a duration depends on the departure time, e.g. with timestamped matrices, duration offsets
+    /// or ferry sailings: a later departure then changes the travel times of the tour after it.
+    fn has_time_dependent_durations(&self) -> bool {
+        self.has_duration_offsets()
+    }
+
+    /// Returns true when the actor's durations carry reserved times, e.g. required breaks, which a different departure
+    /// can move into the tour or out of it.
+    fn has_reserved_times(&self, _actor: &Actor) -> bool {
         false
     }
 }
@@ -436,5 +449,9 @@ impl<T: TransportFallback> TransportCost for TimeAwareMatrixTransportCost<T> {
 
     fn size(&self) -> usize {
         self.size
+    }
+
+    fn has_time_dependent_durations(&self) -> bool {
+        true
     }
 }

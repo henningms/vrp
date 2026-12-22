@@ -295,3 +295,43 @@ fn can_avoid_reserved_time_when_driving_impl(
 
     assert_eq!(get_schedules(&route_ctx), expected_schedules)
 }
+
+#[test]
+fn can_move_reserved_time_on_the_first_leg_before_the_departure() {
+    // the tour leaves at 5 and drives through the reserved time from 6 to 11, which can start from 0
+    let reserved_time = ReservedTimeSpan { time: TimeSpan::Window(TimeWindow::new(0., 6.)), duration: 5. };
+    let (reserved_times_fn, _, mut route_ctx) =
+        create_feature_and_route((0, 0, 5., 100.), vec![(10, (0., 100.), 10.)], reserved_time);
+    assert_eq!(get_schedules(&route_ctx), vec![(5., 5.), (20., 30.), (40., 40.)]);
+
+    avoid_reserved_time_when_driving(route_ctx.route_mut(), &reserved_times_fn);
+
+    assert_eq!(get_schedules(&route_ctx), vec![(5., 10.), (20., 30.), (40., 40.)]);
+    assert_eq!(route_ctx.route().tour.reserved_before_departure(), 5.);
+}
+
+#[test]
+fn can_move_reserved_time_before_the_departure_once_when_post_processed_twice() {
+    let reserved_time = ReservedTimeSpan { time: TimeSpan::Window(TimeWindow::new(0., 6.)), duration: 5. };
+    let (reserved_times_fn, _, mut route_ctx) =
+        create_feature_and_route((0, 0, 5., 100.), vec![(10, (0., 100.), 10.)], reserved_time);
+
+    optimize_reserved_times_schedule(route_ctx.route_mut(), &reserved_times_fn);
+    optimize_reserved_times_schedule(route_ctx.route_mut(), &reserved_times_fn);
+
+    assert_eq!(get_schedules(&route_ctx), vec![(5., 10.), (20., 30.), (40., 40.)]);
+    assert_eq!(route_ctx.route().tour.reserved_before_departure(), 5.);
+}
+
+#[test]
+fn can_take_back_reserved_time_moved_before_the_departure_when_the_schedule_is_updated() {
+    let reserved_time = ReservedTimeSpan { time: TimeSpan::Window(TimeWindow::new(0., 6.)), duration: 5. };
+    let (reserved_times_fn, feature, mut route_ctx) =
+        create_feature_and_route((0, 0, 5., 100.), vec![(10, (0., 100.), 10.)], reserved_time);
+    optimize_reserved_times_schedule(route_ctx.route_mut(), &reserved_times_fn);
+
+    feature.state.as_ref().unwrap().accept_route_state(&mut route_ctx);
+
+    assert_eq!(get_schedules(&route_ctx), vec![(5., 5.), (20., 30.), (40., 40.)]);
+    assert_eq!(route_ctx.route().tour.reserved_before_departure(), 0.);
+}

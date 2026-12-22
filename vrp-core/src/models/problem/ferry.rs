@@ -11,7 +11,7 @@ use crate::models::common::{Distance, Duration, Location, Profile, Timestamp};
 use crate::models::solution::Route;
 use std::sync::Arc;
 
-use super::{TransportCost, TravelTime};
+use super::{Actor, TransportCost, TravelTime};
 
 /// Above this many seconds, a road-network duration between two locations is "no road", not
 /// "a very slow road". The routing service represents an unreachable pair as a large finite
@@ -469,14 +469,17 @@ pub struct FerryAwareTransportCost {
     index: Arc<FerryIndex>,
     /// Read from `inner` once rather than on every lookup.
     has_duration_offsets: bool,
+    /// A sailing's wait depends on the departure, so any crossing makes durations depend on it.
+    has_time_dependent_durations: bool,
 }
 
 impl FerryAwareTransportCost {
     /// Creates a new ferry-aware wrapper around `inner`, considering every crossing in `index`.
     pub fn new(inner: Arc<dyn TransportCost>, index: Arc<FerryIndex>) -> Self {
         let has_duration_offsets = inner.has_duration_offsets();
+        let has_time_dependent_durations = !index.is_empty() || inner.has_time_dependent_durations();
 
-        Self { inner, index, has_duration_offsets }
+        Self { inner, index, has_duration_offsets, has_time_dependent_durations }
     }
 
     /// Resolves the ferry crossing (if any) that beats the road for this query - the exact rule
@@ -603,6 +606,14 @@ impl TransportCost for FerryAwareTransportCost {
 
     fn has_duration_offsets(&self) -> bool {
         self.has_duration_offsets
+    }
+
+    fn has_time_dependent_durations(&self) -> bool {
+        self.has_time_dependent_durations
+    }
+
+    fn has_reserved_times(&self, actor: &Actor) -> bool {
+        self.inner.has_reserved_times(actor)
     }
 }
 

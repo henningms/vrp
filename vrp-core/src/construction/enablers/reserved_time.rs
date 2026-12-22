@@ -6,7 +6,7 @@ use crate::models::common::*;
 use crate::models::problem::{ActivityCost, Actor, TransportCost, TravelTime};
 use crate::models::solution::{Activity, Route};
 use rosomaxa::prelude::GenericError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -113,13 +113,16 @@ impl ActivityCost for DynamicActivityCost {
 /// Provides way to calculate transport costs which might contain reserved time.
 pub struct DynamicTransportCost {
     reserved_times_fn: ReservedTimesFn,
+    actors: HashSet<Arc<Actor>>,
     inner: Arc<dyn TransportCost>,
 }
 
 impl DynamicTransportCost {
     /// Creates a new instance of `DynamicTransportCost`.
     pub fn new(reserved_times_index: ReservedTimesIndex, inner: Arc<dyn TransportCost>) -> Result<Self, GenericError> {
-        Ok(Self { reserved_times_fn: create_reserved_times_fn(reserved_times_index)?, inner })
+        let actors = reserved_times_index.keys().cloned().collect();
+
+        Ok(Self { reserved_times_fn: create_reserved_times_fn(reserved_times_index)?, actors, inner })
     }
 }
 
@@ -155,6 +158,14 @@ impl TransportCost for DynamicTransportCost {
     fn has_duration_offsets(&self) -> bool {
         self.inner.has_duration_offsets()
     }
+
+    fn has_time_dependent_durations(&self) -> bool {
+        self.inner.has_time_dependent_durations()
+    }
+
+    fn has_reserved_times(&self, actor: &Actor) -> bool {
+        self.actors.contains(actor) || self.inner.has_reserved_times(actor)
+    }
 }
 
 /// Optimizes reserved time schedules by rescheduling it to earlier time (e.g. to avoid transit stops,
@@ -166,6 +177,9 @@ pub(crate) fn optimize_reserved_times_schedule(route: &mut Route, reserved_times
 }
 
 fn avoid_reserved_time_when_driving(route: &mut Route, reserved_times_fn: &ReservedTimesFn) {
+    // the leg from the start is checked from the departure the reserved time was not yet moved before
+    take_back_reserved_time_before_departure(route);
+
     // NOTE assume reserved times has no intersection
     let schedule_shifts = route
         .tour
@@ -184,7 +198,19 @@ fn avoid_reserved_time_when_driving(route: &mut Route, reserved_times_fn: &Reser
 
     schedule_shifts.into_iter().for_each(|(idx, duration)| {
         route.tour.get_mut(idx).unwrap().schedule.departure += duration;
+        if idx == 0 {
+            route.tour.set_reserved_before_departure(duration);
+        }
     });
+}
+
+/// Moves the start's departure back before the reserved time which was moved before it, if any.
+pub(crate) fn take_back_reserved_time_before_departure(route: &mut Route) {
+    let reserved = route.tour.reserved_before_departure();
+    if reserved > 0. {
+        route.tour.get_mut(0).unwrap().schedule.departure -= reserved;
+        route.tour.set_reserved_before_departure(0.);
+    }
 }
 
 fn reduce_waiting_by_reserved_time(_route: &mut Route, _reserved_times_fn: &ReservedTimesFn) {

@@ -10,7 +10,7 @@ use crate::models::solution::Route;
 use rosomaxa::prelude::{Float, GenericResult};
 use std::sync::Arc;
 
-use super::{TransportCost, TravelTime, UNREACHABLE_DURATION_THRESHOLD};
+use super::{Actor, TransportCost, TravelTime, UNREACHABLE_DURATION_THRESHOLD};
 
 /// An extra travel time which depends on the departure time: linear between its points, and held before the first
 /// point and after the last. The offset is added to a leg's duration as it is: the vehicle profile scale does not
@@ -253,6 +253,14 @@ impl TransportCost for DurationOffsetTransportCost {
 
     fn has_duration_offsets(&self) -> bool {
         true
+    }
+
+    fn has_time_dependent_durations(&self) -> bool {
+        true
+    }
+
+    fn has_reserved_times(&self, actor: &Actor) -> bool {
+        self.inner.has_reserved_times(actor)
     }
 }
 

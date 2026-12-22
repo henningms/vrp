@@ -45,7 +45,14 @@ fn can_detect_zero_costs_impl(costs: (Float, Float), expected: Option<String>) {
     let problem = Problem {
         fleet: Fleet {
             vehicles: vec![VehicleType {
-                costs: VehicleCosts { fixed: None, distance, time, per_run: None, per_passenger: None },
+                costs: VehicleCosts {
+                    fixed: None,
+                    distance,
+                    time,
+                    per_run: None,
+                    per_passenger: None,
+                    free_duration: None,
+                },
                 ..create_default_vehicle_type()
             }],
             ..create_default_fleet()
@@ -328,6 +335,36 @@ fn can_detect_invalid_per_passenger_cost_impl(per_passenger: Option<Float>, expe
 
     let result =
         check_e9308_vehicle_per_passenger_cost(&ValidationContext::new(&problem, None, &CoordIndex::new(&problem)));
+
+    assert_eq!(result.err().map(|err| err.code), expected);
+}
+
+parameterized_test! {can_detect_invalid_free_duration, (free_duration, expected), {
+    can_detect_invalid_free_duration_impl(free_duration, expected);
+}}
+
+can_detect_invalid_free_duration! {
+    case01: (None, None),
+    case02: (Some(0.), None),
+    case03: (Some(3600.), None),
+    case04: (Some(-1.), Some("E9309".to_string())),
+    case05: (Some(Float::NAN), Some("E9309".to_string())),
+    case06: (Some(Float::INFINITY), Some("E9309".to_string())),
+}
+
+fn can_detect_invalid_free_duration_impl(free_duration: Option<Float>, expected: Option<String>) {
+    let problem = Problem {
+        fleet: Fleet {
+            vehicles: vec![VehicleType {
+                costs: VehicleCosts { free_duration, ..create_default_vehicle_costs() },
+                ..create_default_vehicle_type()
+            }],
+            ..create_default_fleet()
+        },
+        ..create_empty_problem()
+    };
+
+    let result = check_e9309_vehicle_free_duration(&ValidationContext::new(&problem, None, &CoordIndex::new(&problem)));
 
     assert_eq!(result.err().map(|err| err.code), expected);
 }
