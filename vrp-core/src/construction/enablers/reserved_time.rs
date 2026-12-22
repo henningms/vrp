@@ -195,6 +195,10 @@ fn avoid_reserved_time_when_driving(route: &mut Route, reserved_times_fn: &Reser
 
     schedule_shifts.into_iter().for_each(|(idx, duration)| {
         route.tour.get_mut(idx).unwrap().schedule.departure += duration;
+        if idx == 0 {
+            let before_departure = route.tour.reserved_before_departure() + duration;
+            route.tour.set_reserved_before_departure(before_departure);
+        }
     });
 }
 

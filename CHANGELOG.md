@@ -33,6 +33,10 @@ are already published. So, I stick to it for now.
   job late, a departure between the current one and that one which is on time is searched for by halving the interval,
   to about a second. Before, the departure moved as far as the waiting allowed, which could make the tour late, e.g. a
   break which fell into the waiting before a job moved into the drive to it.
+* a required break which falls into the drive from the start, and which the solution therefore takes at the start
+  before leaving, is written on the first stop and charged in `statistic.cost` also when the departure after it is
+  past the break's time. Before, such a break was left out of the solution and its cost, which the objective charged.
+  In core, `Tour::reserved_before_departure` keeps the reserved time moved before the departure.
 
 ## [1.50.1] 2026-12-21
 

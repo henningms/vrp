@@ -3,7 +3,7 @@
 mod tour_test;
 
 use crate::models::OP_START_MSG;
-use crate::models::common::Schedule;
+use crate::models::common::{Duration, Schedule};
 use crate::models::problem::{Actor, Job, JobIdDimension};
 use crate::models::solution::{Activity, Place};
 use crate::utils::{Either, short_type_name};
@@ -36,6 +36,9 @@ pub struct Tour {
 
     /// Keeps track whether tour is set as closed.
     is_closed: bool,
+
+    /// Reserved time, e.g. a required break, which the tour spends at its start right before the departure.
+    reserved_before_departure: Duration,
 }
 
 impl Tour {
@@ -242,9 +245,25 @@ impl Tour {
         self.data.jobs.len()
     }
 
+    /// Returns the reserved time, e.g. a required break, which the tour spends at its start right before the
+    /// departure: the start's departure comes after it.
+    pub fn reserved_before_departure(&self) -> Duration {
+        self.reserved_before_departure
+    }
+
+    /// Sets the reserved time which the tour spends at its start right before the departure.
+    pub fn set_reserved_before_departure(&mut self, duration: Duration) -> &mut Tour {
+        self.reserved_before_departure = duration;
+        self
+    }
+
     /// Creates an independent copy, cloning activities and jobs lazily on the first mutation.
     pub fn deep_copy(&self) -> Tour {
-        Tour { data: self.data.clone(), is_closed: self.is_closed }
+        Tour {
+            data: self.data.clone(),
+            is_closed: self.is_closed,
+            reserved_before_departure: self.reserved_before_departure,
+        }
     }
 }
 

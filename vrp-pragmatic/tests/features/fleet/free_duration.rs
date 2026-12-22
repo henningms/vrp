@@ -289,6 +289,14 @@ fn rejects_invalid_free_duration_when_reading() {
 
 /// Solves the problem and checks the solution, and returns it with its cost as the objective calculates it.
 fn solve_with_objective_cost(problem: Problem) -> (Solution, f64) {
+    let (solution, cost, _) = solve_with_costs(problem);
+
+    (solution, cost)
+}
+
+/// Solves the problem and checks the solution, and returns it with its cost as the objective calculates it for the
+/// solution read back and as the solver reported it after post-processing.
+fn solve_with_costs(problem: Problem) -> (Solution, f64, f64) {
     let matrix = create_matrix_from_problem(&problem);
     let core_problem = Arc::new((problem.clone(), vec![matrix.clone()]).read_pragmatic().expect("cannot read problem"));
     let environment = Arc::new(Environment {
@@ -310,11 +318,12 @@ fn solve_with_objective_cost(problem: Problem) -> (Solution, f64) {
         .and_then(|ctx| ctx.check())
         .expect("check failed");
 
+    let solver_cost = core_solution.cost;
     let cost = InsertionContext::new_from_fixed_solution(core_problem, (core_solution, None), environment)
         .get_total_cost()
         .expect("no total cost");
 
-    (solution, cost)
+    (solution, cost, solver_cost)
 }
 
 #[test]
@@ -402,4 +411,38 @@ fn does_not_pay_for_a_break_which_leaving_later_avoids() {
     assert_eq!(tour.statistic.duration, 40);
     assert_eq!(solution.statistic.cost, 10. + 10.);
     assert_eq!(solution.statistic.cost, objective_cost);
+}
+
+parameterized_test! {charges_a_break_taken_before_leaving, free_duration, {
+    charges_a_break_taken_before_leaving_impl(free_duration);
+}}
+
+charges_a_break_taken_before_leaving! {
+    case01_free_duration: Some(10.),
+    case02_no_free_duration: None,
+}
+
+fn charges_a_break_taken_before_leaving_impl(free_duration: Option<f64>) {
+    // the vehicle leaves by 60 for a job which opens at 300, and its break has to start by 56, so the break is taken
+    // at the start and the vehicle leaves after it, at 90, past the break's latest end
+    let jobs = vec![create_delivery_job_with_times("job", (10., 0.), vec![(300, 400)], 0.)];
+    let vehicle = VehicleType {
+        shifts: vec![VehicleShift {
+            start: ShiftStart { latest: Some(format_time(60.)), ..create_default_vehicle_shift().start },
+            breaks: Some(vec![VehicleBreak::Required {
+                time: VehicleRequiredBreakTime::ExactTime { earliest: format_time(50.), latest: format_time(56.) },
+                duration: 30.,
+            }]),
+            ..create_default_vehicle_shift()
+        }],
+        ..create_hourly_vehicle("hourly", 10., free_duration)
+    };
+
+    let (solution, _, solver_cost) = solve_with_costs(create_problem(jobs, vec![vehicle]));
+
+    let tour = &solution.tours[0];
+    let breaks = tour.stops[0].activities().iter().filter(|activity| activity.activity_type == "break").count();
+    assert_eq!(breaks, 1);
+    assert_eq!(tour.statistic.times.break_time, 30);
+    assert_eq!(solution.statistic.cost, solver_cost);
 }

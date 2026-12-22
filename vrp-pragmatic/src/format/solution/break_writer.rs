@@ -15,7 +15,10 @@ pub(super) fn insert_reserved_times_as_breaks(
         .tour
         .start()
         .zip(route.tour.end())
-        .map(|(start, end)| TimeWindow::new(start.schedule.departure, end.schedule.arrival))
+        // a reserved time moved from the first leg to the start is taken before the departure
+        .map(|(start, end)| {
+            TimeWindow::new(start.schedule.departure - route.tour.reserved_before_departure(), end.schedule.arrival)
+        })
         .expect("empty tour");
 
     reserved_times_index

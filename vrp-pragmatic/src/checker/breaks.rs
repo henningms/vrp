@@ -75,11 +75,18 @@ fn check_break_assignment(context: &CheckerContext) -> GenericResult<()> {
             .into());
         }
 
-        let departure = tour
+        let first_stop = tour
             .stops
             .first()
-            .map(|stop| parse_time(&stop.schedule().departure))
             .ok_or_else(|| GenericError::from(format!("cannot get departure for tour '{}'", tour.vehicle_id)))?;
+        // a break taken at the start before leaving belongs to the tour
+        let departure = first_stop
+            .activities()
+            .iter()
+            .filter(|activity| activity.activity_type == "break")
+            .filter_map(|activity| activity.time.as_ref())
+            .map(|time| parse_time(&time.start))
+            .fold(parse_time(&first_stop.schedule().departure), Float::min);
 
         let arrival = tour
             .stops

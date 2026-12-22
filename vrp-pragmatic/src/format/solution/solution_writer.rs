@@ -341,7 +341,7 @@ fn create_tour(
         // NOTE a tour whose departure is checked by re-timing it has left as late as it can already
         let removable_waiting =
             if is_removable_waiting_exact(&route.actor, transport) { get_removable_waiting(route) } else { 0. };
-        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route, &tour) - removable_waiting);
+        let paid_duration = get_paid_duration(vehicle, get_tour_duration(route) - removable_waiting);
         tour.statistic.cost = with_tour_fees(distance_cost + paid_duration * vehicle.costs.per_driving_time);
     }
 
@@ -386,23 +386,10 @@ fn create_tour(
 
 /// Gets the tour duration which the total cost charges. A required break which is taken at the start location right
 /// before leaving belongs to it, although the written departure comes after the break.
-fn get_tour_duration(route: &Route, tour: &Tour) -> Duration {
+fn get_tour_duration(route: &Route) -> Duration {
     let (start, end) = route.tour.start().zip(route.tour.end()).expect("empty tour");
-    let departure = start.schedule.departure;
 
-    let break_before_leaving = tour
-        .stops
-        .first()
-        .into_iter()
-        .flat_map(|stop| stop.activities().iter())
-        .filter(|activity| activity.activity_type == "break")
-        .filter_map(|activity| activity.time.as_ref())
-        .map(|time| (parse_time(&time.start), parse_time(&time.end)))
-        .filter(|&(_, end)| end <= departure)
-        .map(|(start, end)| end - start)
-        .sum::<Duration>();
-
-    end.schedule.departure - departure + break_before_leaving
+    end.schedule.departure - start.schedule.departure + route.tour.reserved_before_departure()
 }
 
 /// Re-walks every tour's already-written stops and reports the legs that crossed a ferry.
