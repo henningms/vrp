@@ -78,7 +78,8 @@ fn update_schedules(route_ctx: &mut RouteContext, activity: &dyn ActivityCost, t
 }
 
 /// Returns the departure from the last activity of a tour which leaves its start at `departure`, or `None` when an
-/// activity is reached after the end of its time window. The tour end's window closes with the shift.
+/// activity is reached after the end of its time window and later than at the current departure: a tour which is late
+/// already may leave later as long as no activity becomes later. The tour end's window closes with the shift.
 pub(crate) fn get_end_when_leaving_at(
     route: &Route,
     activity: &dyn ActivityCost,
@@ -94,7 +95,9 @@ pub(crate) fn get_end_when_leaving_at(
         .try_fold((start.place.location, departure), |previous, a| {
             let schedule = schedule_after(route, activity, transport, previous, a);
 
-            (schedule.arrival <= a.place.time.end).then_some((a.place.location, schedule.departure))
+            let latest_arrival = a.place.time.end.max(a.schedule.arrival);
+
+            (schedule.arrival <= latest_arrival).then_some((a.place.location, schedule.departure))
         })
         .map(|(_, end)| end)
 }

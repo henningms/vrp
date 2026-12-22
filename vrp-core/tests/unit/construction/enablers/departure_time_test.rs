@@ -215,6 +215,22 @@ fn advances_the_departure_when_the_whole_tour_stays_on_time() {
     assert_eq!(route_ctx.route().tour.get(2).unwrap().schedule.arrival, clock(7., 35.));
 }
 
+#[test]
+fn advances_the_departure_of_a_late_tour_when_no_activity_becomes_later() {
+    // leaving at 06:00, the second stop is reached at 07:30, after it closes at 07:25, and leaving as late as the
+    // waiting allows reaches it at 07:35
+    let (transport, mut route_ctx) = create_route_to_two_stops(clock(7., 25.), clock(23., 0.));
+    let activity = SimpleActivityCost::default();
+    update_route_schedule(&mut route_ctx, &activity, transport.as_ref());
+    assert_eq!(route_ctx.route().tour.get(2).unwrap().schedule.arrival, clock(7., 30.));
+
+    advance_departure_time(&mut route_ctx, &activity, transport.as_ref(), true);
+
+    let departure = route_ctx.route().tour.start().unwrap().schedule.departure;
+    assert!(departure > clock(6., 50.), "leaves at {departure}");
+    assert_eq!(route_ctx.route().tour.get(2).unwrap().schedule.arrival, clock(7., 30.));
+}
+
 /// Answers a lookup keyed by arrival two seconds short of the forward one, more than a backoff to whole seconds
 /// absorbs. Only the leg it names is short. Its durations depend on the departure, with or without duration offsets.
 struct ShortArrivalLookup(Arc<dyn TransportCost>, (Location, Location), bool);
