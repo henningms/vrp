@@ -215,3 +215,23 @@ mod objective {
         assert_eq!(result, expected);
     }
 }
+
+parameterized_test! {can_tell_whether_durations_depend_on_the_departure, (timestamps, expected), {
+    can_tell_whether_durations_depend_on_the_departure_impl(timestamps, expected);
+}}
+
+can_tell_whether_durations_depend_on_the_departure! {
+    case01_one_matrix: (vec![None], false),
+    case02_timestamped_matrices: (vec![Some(0.), Some(3600.)], true),
+}
+
+fn can_tell_whether_durations_depend_on_the_departure_impl(timestamps: Vec<Option<Timestamp>>, expected: bool) {
+    let matrices = timestamps
+        .into_iter()
+        .map(|timestamp| create_matrix_data(Profile::default(), timestamp, (1., 4), (1., 4)))
+        .collect();
+
+    let transport = create_matrix_transport_cost(matrices).unwrap();
+
+    assert_eq!(transport.has_time_dependent_durations(), expected);
+}

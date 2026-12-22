@@ -62,8 +62,8 @@ mod traveling {
     use crate::construction::features::tour_limits::create_travel_limit_feature;
     use crate::helpers::construction::heuristics::TestInsertionContextBuilder;
     use crate::models::common::*;
-    use crate::models::problem::Actor;
-    use crate::models::solution::Activity;
+    use crate::models::problem::{Actor, TransportCost, TravelTime};
+    use crate::models::solution::{Activity, Route};
 
     const DISTANCE_CODE: ViolationCode = ViolationCode(2);
     const DURATION_CODE: ViolationCode = ViolationCode(3);
@@ -79,6 +79,7 @@ mod traveling {
             limit,
             vec![ActivityBuilder::with_location(50).build()],
             (50., 50.),
+            TestTransportCost::new_shared(),
         )
     }
 
@@ -88,6 +89,7 @@ mod traveling {
         limit: (Option<Distance>, Option<Duration>),
         activities: Vec<Activity>,
         (total_distance, total_duration): (Distance, Duration),
+        transport: Arc<dyn TransportCost>,
     ) -> (Feature, RouteContext) {
         let fleet = FleetBuilder::default().add_driver(test_driver()).add_vehicle(test_vehicle_with_id("v1")).build();
         let mut state = RouteState::default();
@@ -112,7 +114,7 @@ mod traveling {
             );
         let feature = create_travel_limit_feature(
             "travel_limit",
-            TestTransportCost::new_shared(),
+            transport,
             TestActivityCost::new_shared(),
             DISTANCE_CODE,
             DURATION_CODE,
@@ -177,8 +179,14 @@ mod traveling {
         let first_job = ActivityBuilder::with_location_and_tw(50, TimeWindow::new(50., first_job_end))
             .schedule(Schedule::new(50., 50.))
             .build();
-        let (feature, route_ctx) =
-            create_test_data_with_route("v1", "v1", (None, Some(160.)), vec![first_job], (100., 100.));
+        let (feature, route_ctx) = create_test_data_with_route(
+            "v1",
+            "v1",
+            (None, Some(160.)),
+            vec![first_job],
+            (100., 100.),
+            TestTransportCost::new_shared(),
+        );
         let solution_ctx = TestInsertionContextBuilder::default().build().solution;
         let tour = &route_ctx.route().tour;
 
@@ -196,23 +204,29 @@ mod traveling {
         assert_eq!(result, expected);
     }
 
-    parameterized_test! {can_check_first_activity_as_left_later, (window_start, limit, expected), {
-        can_check_first_activity_as_left_later_impl(window_start, limit, expected);
+    parameterized_test! {can_check_first_activity_as_left_later, (window_start, limit, is_time_dependent, expected), {
+        can_check_first_activity_as_left_later_impl(window_start, limit, is_time_dependent, expected);
     }}
 
     // the empty tour leaves at 0 and reaches 10 at 10, and a job there takes 10 to serve and 10 to drive back
     can_check_first_activity_as_left_later! {
-        case01_no_waiting: (0., 30., None),
-        case02_waiting_removed_by_leaving_later: (100., 30., None),
-        case03_too_long_anyway: (100., 25., ConstraintViolation::skip(DURATION_CODE)),
+        case01_no_waiting: (0., 30., false, None),
+        case02_waiting_removed_by_leaving_later: (100., 30., false, None),
+        case03_too_long_anyway: (100., 25., false, ConstraintViolation::skip(DURATION_CODE)),
+        case04_travel_depends_on_the_departure: (100., 30., true, ConstraintViolation::skip(DURATION_CODE)),
     }
 
     fn can_check_first_activity_as_left_later_impl(
         window_start: Timestamp,
         limit: Duration,
+        is_time_dependent: bool,
         expected: Option<ConstraintViolation>,
     ) {
-        let (feature, route_ctx) = create_test_data_with_route("v1", "v1", (None, Some(limit)), vec![], (0., 0.));
+        let transport = TestTransportCost::new_shared();
+        let transport: Arc<dyn TransportCost> =
+            if is_time_dependent { Arc::new(TimeDependentTransportCost(transport)) } else { transport };
+        let (feature, route_ctx) =
+            create_test_data_with_route("v1", "v1", (None, Some(limit)), vec![], (0., 0.), transport);
         let solution_ctx = TestInsertionContextBuilder::default().build().solution;
         let tour = &route_ctx.route().tour;
 
@@ -229,6 +243,35 @@ mod traveling {
         ));
 
         assert_eq!(result, expected);
+    }
+
+    /// Reports travel times which depend on the departure, as timestamped matrices do, without changing them.
+    struct TimeDependentTransportCost(Arc<dyn TransportCost>);
+
+    impl TransportCost for TimeDependentTransportCost {
+        fn duration_approx(&self, profile: &Profile, from: Location, to: Location) -> Duration {
+            self.0.duration_approx(profile, from, to)
+        }
+
+        fn distance_approx(&self, profile: &Profile, from: Location, to: Location) -> Distance {
+            self.0.distance_approx(profile, from, to)
+        }
+
+        fn duration(&self, route: &Route, from: Location, to: Location, travel_time: TravelTime) -> Duration {
+            self.0.duration(route, from, to, travel_time)
+        }
+
+        fn distance(&self, route: &Route, from: Location, to: Location, travel_time: TravelTime) -> Distance {
+            self.0.distance(route, from, to, travel_time)
+        }
+
+        fn size(&self) -> usize {
+            self.0.size()
+        }
+
+        fn has_time_dependent_durations(&self) -> bool {
+            true
+        }
     }
 }
 

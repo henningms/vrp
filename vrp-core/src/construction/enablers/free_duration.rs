@@ -39,7 +39,7 @@ pub fn get_removable_waiting(route: &Route) -> Duration {
 /// travel times which depend on the departure or with reserved times, a later departure changes the tour after it,
 /// so the tour has to be re-timed from it.
 pub fn is_removable_waiting_exact(actor: &Actor, transport: &dyn TransportCost) -> bool {
-    !transport.has_duration_offsets() && !transport.has_reserved_times(actor)
+    !transport.has_time_dependent_durations() && !transport.has_reserved_times(actor)
 }
 
 /// Caches what an insertion estimate needs to know about the removable waiting of a route whose vehicle has a free

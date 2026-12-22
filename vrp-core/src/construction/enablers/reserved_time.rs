@@ -159,6 +159,10 @@ impl TransportCost for DynamicTransportCost {
         self.inner.has_duration_offsets()
     }
 
+    fn has_time_dependent_durations(&self) -> bool {
+        self.inner.has_time_dependent_durations()
+    }
+
     fn has_reserved_times(&self, actor: &Actor) -> bool {
         self.actors.contains(actor) || self.inner.has_reserved_times(actor)
     }

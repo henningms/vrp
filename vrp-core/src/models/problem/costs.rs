@@ -112,6 +112,12 @@ pub trait TransportCost: Send + Sync {
         false
     }
 
+    /// Returns true when a duration depends on the departure time, e.g. with timestamped matrices, duration offsets
+    /// or ferry sailings: a later departure then changes the travel times of the tour after it.
+    fn has_time_dependent_durations(&self) -> bool {
+        self.has_duration_offsets()
+    }
+
     /// Returns true when the actor's durations carry reserved times, e.g. required breaks, which a different departure
     /// can move into the tour or out of it.
     fn has_reserved_times(&self, _actor: &Actor) -> bool {
@@ -443,5 +449,9 @@ impl<T: TransportFallback> TransportCost for TimeAwareMatrixTransportCost<T> {
 
     fn size(&self) -> usize {
         self.size
+    }
+
+    fn has_time_dependent_durations(&self) -> bool {
+        true
     }
 }

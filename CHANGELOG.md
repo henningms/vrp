@@ -24,8 +24,10 @@ are already published. So, I stick to it for now.
 
 * `limits.maxDuration`: a job which fits the limit only when the tour leaves later is accepted, and the tour's
   departure moves later. Before, the waiting until the job counted against the limit, so a vehicle whose shift opens
-  long before its jobs took none of them, unless no other vehicle could. Travel times which depend on the departure
-  time and required breaks keep the old behaviour.
+  long before its jobs took none of them, unless no other vehicle could. A vehicle whose travel times depend on the
+  departure time, with timestamped matrices, duration offsets or ferry crossings, or which has required breaks keeps
+  the old behaviour: a later departure changes its travel times or breaks, so the waiting it removes is not known
+  without re-timing the tour. In core, `TransportCost::has_time_dependent_durations` tells such travel times apart.
 
 ## [1.50.1] 2026-12-21
 

@@ -5,8 +5,8 @@ use crate::helpers::models::solution::test_actor_with_profile;
 use crate::models::Extras;
 use crate::models::common::Profile;
 use crate::models::problem::{
-    Actor, FerryAwareTransportCost, FerryIndex, MatrixData, StopDurationTransportCost, StopDurations, Vehicle,
-    create_matrix_transport_cost,
+    Actor, FerryAwareTransportCost, FerryCrossing, FerryIndex, FerrySailing, MatrixData, StopDurationTransportCost,
+    StopDurations, Vehicle, create_matrix_transport_cost,
 };
 use crate::models::solution::Route;
 use rand::{Rng, SeedableRng, rngs::SmallRng};
@@ -339,6 +339,39 @@ fn reports_no_duration_offsets_through_wrappers_around_a_plain_matrix() {
     );
     assert!(!FerryAwareTransportCost::new(plain.clone(), Arc::new(FerryIndex::default())).has_duration_offsets());
     assert!(!DynamicTransportCost::new(Default::default(), plain).unwrap().has_duration_offsets());
+}
+
+#[test]
+fn reports_time_dependent_durations_through_every_wrapper() {
+    let matrix = |timestamp| MatrixData::new(0, timestamp, vec![1.; 9], vec![1.; 9]);
+    let timestamped = create_matrix_transport_cost(vec![matrix(Some(0.)), matrix(Some(3600.))]).unwrap();
+    let plain = create_matrix_transport_cost(vec![matrix(None)]).unwrap();
+    let offsets: Arc<dyn TransportCost> = Arc::new(example_transport());
+    let wrappers = |inner: Arc<dyn TransportCost>| -> Vec<Arc<dyn TransportCost>> {
+        vec![
+            Arc::new(StopDurationTransportCost::new(inner.clone(), Arc::new(StopDurations::new(vec![(1, 30.)])))),
+            Arc::new(FerryAwareTransportCost::new(inner.clone(), Arc::new(FerryIndex::default()))),
+            Arc::new(DynamicTransportCost::new(Default::default(), inner).unwrap()),
+        ]
+    };
+
+    assert!(offsets.has_time_dependent_durations());
+    assert!(timestamped.has_time_dependent_durations());
+    assert!(!plain.has_time_dependent_durations());
+    assert!(wrappers(timestamped).iter().all(|transport| transport.has_time_dependent_durations()));
+    assert!(wrappers(offsets).iter().all(|transport| transport.has_time_dependent_durations()));
+    assert!(wrappers(plain).iter().all(|transport| !transport.has_time_dependent_durations()));
+}
+
+#[test]
+fn reports_time_dependent_durations_with_a_ferry_crossing() {
+    let plain = create_matrix_transport_cost(vec![MatrixData::new(0, None, vec![1.; 9], vec![1.; 9])]).unwrap();
+    let sailing = FerrySailing { dep: clock(7., 0.), arr: clock(7., 30.) };
+    let crossing = FerryCrossing::new("crossing".to_string(), 1, 2, 1800., 0., vec![sailing], vec![]);
+
+    let transport = FerryAwareTransportCost::new(plain, Arc::new(FerryIndex::new(vec![crossing])));
+
+    assert!(transport.has_time_dependent_durations());
 }
 
 #[test]

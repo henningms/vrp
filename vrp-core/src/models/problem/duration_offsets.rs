@@ -254,6 +254,10 @@ impl TransportCost for DurationOffsetTransportCost {
     fn has_duration_offsets(&self) -> bool {
         true
     }
+
+    fn has_time_dependent_durations(&self) -> bool {
+        true
+    }
 }
 
 custom_extra_property!(pub DurationOffsets typeof DurationOffsets);
