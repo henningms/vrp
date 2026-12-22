@@ -139,35 +139,43 @@ fn can_clamp_an_advanced_departure_to_a_whole_second_which_still_catches_the_sai
     assert_eq!(departure_time, clock(6., 30.) + 52.);
 }
 
-#[test]
-fn keeps_the_departure_when_leaving_at_the_clamped_start_would_arrive_late() {
+parameterized_test! {leaves_before_the_clamped_start_when_leaving_at_it_would_arrive_late, has_offsets, {
+    leaves_before_the_clamped_start_when_leaving_at_it_would_arrive_late_impl(has_offsets);
+}}
+
+leaves_before_the_clamped_start_when_leaving_at_it_would_arrive_late! {
+    case01_duration_offsets: true,
+    case02_other_time_dependent_durations: false,
+}
+
+fn leaves_before_the_clamped_start_when_leaving_at_it_would_arrive_late_impl(has_offsets: bool) {
     // the backward lookup on the second leg puts the latest start at 07:07:02, from which the first stop is reached in
     // time, at 07:25:02, but the second one at 07:35:02
     let (transport, mut route_ctx) = create_route_to_two_stops(clock(7., 35.), clock(23., 0.));
-    let transport = ShortArrivalLookup(transport, (1, 2));
+    let transport = ShortArrivalLookup(transport, (1, 2), has_offsets);
     let activity = SimpleActivityCost::default();
     update_route_schedule(&mut route_ctx, &activity, &transport);
-    let schedules = get_schedules(&route_ctx);
+    let rejected = try_advance_departure_time(&route_ctx, &transport, true).expect("an advance");
 
     advance_departure_time(&mut route_ctx, &activity, &transport, true);
 
-    assert_eq!(get_schedules(&route_ctx), schedules);
+    assert_leaves_on_time_between(&route_ctx, &activity, &transport, clock(6., 0.), rejected);
 }
 
-parameterized_test! {keeps_the_departure_when_the_first_leg_checks_out_but_a_later_arrival_is_late, case, {
-    keeps_the_departure_when_the_first_leg_checks_out_but_a_later_arrival_is_late_impl(case);
+parameterized_test! {leaves_before_the_advance_when_the_first_leg_checks_out_but_a_later_arrival_is_late, case, {
+    leaves_before_the_advance_when_the_first_leg_checks_out_but_a_later_arrival_is_late_impl(case);
 }}
 
-keeps_the_departure_when_the_first_leg_checks_out_but_a_later_arrival_is_late! {
+leaves_before_the_advance_when_the_first_leg_checks_out_but_a_later_arrival_is_late! {
     case01_at_a_later_stop: (clock(7., 35.), clock(23., 0.), (1, 2)),
     case02_at_the_tour_end: (clock(9., 0.), clock(7., 45.), (2, 0)),
 }
 
-fn keeps_the_departure_when_the_first_leg_checks_out_but_a_later_arrival_is_late_impl(
+fn leaves_before_the_advance_when_the_first_leg_checks_out_but_a_later_arrival_is_late_impl(
     (second_stop_end, shift_end, short_leg): (Timestamp, Timestamp, (Location, Location)),
 ) {
     let (transport, mut route_ctx) = create_route_to_two_stops(second_stop_end, shift_end);
-    let transport = ShortArrivalLookup(transport, short_leg);
+    let transport = ShortArrivalLookup(transport, short_leg, true);
     let activity = SimpleActivityCost::default();
     update_route_schedule(&mut route_ctx, &activity, &transport);
     let start = try_advance_departure_time(&route_ctx, &transport, true).expect("an advance");
@@ -177,7 +185,22 @@ fn keeps_the_departure_when_the_first_leg_checks_out_but_a_later_arrival_is_late
 
     advance_departure_time(&mut route_ctx, &activity, &transport, true);
 
-    assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, clock(6., 0.));
+    assert_leaves_on_time_between(&route_ctx, &activity, &transport, clock(6., 0.), start);
+}
+
+/// Asserts that the tour leaves later than `current` and before `rejected`, on a whole second, and is on time.
+fn assert_leaves_on_time_between(
+    route_ctx: &RouteContext,
+    activity: &dyn ActivityCost,
+    transport: &dyn TransportCost,
+    current: Timestamp,
+    rejected: Timestamp,
+) {
+    let departure = route_ctx.route().tour.start().unwrap().schedule.departure;
+    assert!(current < departure && departure < rejected, "leaves at {departure}, not between {current} and {rejected}");
+    assert_eq!(departure, departure.floor());
+    assert!(get_end_when_leaving_at(route_ctx.route(), activity, transport, departure).is_some());
+    assert!(get_end_when_leaving_at(route_ctx.route(), activity, transport, rejected).is_none());
 }
 
 #[test]
@@ -192,13 +215,9 @@ fn advances_the_departure_when_the_whole_tour_stays_on_time() {
     assert_eq!(route_ctx.route().tour.get(2).unwrap().schedule.arrival, clock(7., 35.));
 }
 
-fn get_schedules(route_ctx: &RouteContext) -> Vec<Schedule> {
-    route_ctx.route().tour.all_activities().map(|activity| activity.schedule.clone()).collect()
-}
-
 /// Answers a lookup keyed by arrival two seconds short of the forward one, more than a backoff to whole seconds
-/// absorbs. Only the leg it names is short.
-struct ShortArrivalLookup(Arc<dyn TransportCost>, (Location, Location));
+/// absorbs. Only the leg it names is short. Its durations depend on the departure, with or without duration offsets.
+struct ShortArrivalLookup(Arc<dyn TransportCost>, (Location, Location), bool);
 
 impl TransportCost for ShortArrivalLookup {
     fn duration_approx(&self, profile: &Profile, from: Location, to: Location) -> Duration {
@@ -227,6 +246,10 @@ impl TransportCost for ShortArrivalLookup {
     }
 
     fn has_duration_offsets(&self) -> bool {
+        self.2
+    }
+
+    fn has_time_dependent_durations(&self) -> bool {
         true
     }
 }

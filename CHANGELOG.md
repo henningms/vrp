@@ -33,6 +33,11 @@ are already published. So, I stick to it for now.
   job late, a departure between the current one and that one which is on time is searched for by halving the interval,
   to about a second. Before, the departure moved as far as the waiting allowed, which could make the tour late, e.g. a
   break which fell into the waiting before a job moved into the drive to it.
+* departure rescheduling with travel times which depend on the departure: the check that the tour, re-timed from the
+  later departure, is on time now covers timestamped matrices as well as duration offsets and ferry crossings, and when
+  leaving as late as the waiting allows would make a job late, an on time departure between the current one and that
+  one is searched for in the same way. Before, a timestamped matrix moved the departure unchecked, which could make a
+  job late, and a rejected departure kept the tour at its earliest start.
 * a required break which falls into the drive from the start, and which the solution therefore takes at the start
   before leaving, is written on the first stop and charged in `statistic.cost` also when the departure after it is
   past the break's time. Before, such a break was left out of the solution and its cost, which the objective charged.
