@@ -28,6 +28,11 @@ are already published. So, I stick to it for now.
   departure time, with timestamped matrices, duration offsets or ferry crossings, or which has required breaks keeps
   the old behaviour: a later departure changes its travel times or breaks, so the waiting it removes is not known
   without re-timing the tour. In core, `TransportCost::has_time_dependent_durations` tells such travel times apart.
+* departure rescheduling of a vehicle with required breaks: the departure moves later only when the tour, re-timed
+  from it, is on time and shorter. When leaving as late as the waiting allows would drive through a break and make a
+  job late, a departure between the current one and that one which is on time is searched for by halving the interval,
+  to about a second. Before, the departure moved as far as the waiting allowed, which could make the tour late, e.g. a
+  break which fell into the waiting before a job moved into the drive to it.
 
 ## [1.50.1] 2026-12-21
 

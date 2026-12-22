@@ -412,14 +412,15 @@ parameterized_test! {advances_the_departure_with_reserved_times_only_when_shorte
 }}
 
 advances_the_departure_with_reserved_times_only_when_shorter_and_on_time! {
-    // leaving at 90 drives through the break from 80 to 110 and arrives at 130
-    case01_late: (110., 0.),
-    case02_on_time_and_shorter: (130., 90.),
+    // leaving at 90 drives through the break from 80 to 110 and arrives at 130; leaving by 70 still arrives at 80,
+    // and the break takes the waiting
+    case01_late_when_leaving_as_late_as_the_waiting_allows: (110., (69., 70.)),
+    case02_on_time_and_shorter: (130., (90., 90.)),
 }
 
 fn advances_the_departure_with_reserved_times_only_when_shorter_and_on_time_impl(
     window_end: Timestamp,
-    expected: Timestamp,
+    (earliest, latest): (Timestamp, Timestamp),
 ) {
     let fleet = FleetBuilder::default()
         .add_driver(test_driver())
@@ -448,5 +449,7 @@ fn advances_the_departure_with_reserved_times_only_when_shorter_and_on_time_impl
 
     advance_departure_time(&mut route_ctx, &activity, &transport, true);
 
-    assert_eq!(route_ctx.route().tour.start().unwrap().schedule.departure, expected);
+    let departure = route_ctx.route().tour.start().unwrap().schedule.departure;
+    assert!((earliest..=latest).contains(&departure), "left at {departure}");
+    assert!(is_on_time_when_leaving_at(route_ctx.route(), &activity, &transport, departure));
 }

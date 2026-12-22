@@ -320,7 +320,7 @@ fn solve_with_objective_cost(problem: Problem) -> (Solution, f64) {
 #[test]
 fn keeps_required_break_and_time_windows_when_leaving_later() {
     // the vehicle can leave at 0 and waits for the jobs from 100 with its break meanwhile. Leaving at 90 instead
-    // drives through the break, which then makes it late
+    // drives through the break, which then makes it late, but leaving by 70 still takes the break while it waits
     let jobs = vec![
         create_delivery_job_with_times("first", (10., 0.), vec![(100, 110)], 5.),
         create_delivery_job_with_times("second", (20., 0.), vec![(115, 135)], 5.),
@@ -343,7 +343,9 @@ fn keeps_required_break_and_time_windows_when_leaving_later() {
     assert_eq!(solution.tours.len(), 1);
     let activities = solution.tours[0].stops.iter().flat_map(|stop| stop.activities()).collect::<Vec<_>>();
     assert_eq!(activities.iter().filter(|activity| activity.activity_type == "break").count(), 1);
-    // the tour cannot leave later, so it pays for the waiting it has
+    let departure = parse_time(&solution.tours[0].stops[0].schedule().departure);
+    assert!((69. ..=70.).contains(&departure), "left at {departure}");
+    // the tour pays for the waiting it has after leaving
     let paid_duration = (solution.tours[0].statistic.duration as f64 - 100.).max(0.);
     assert_eq!(solution.statistic.cost, 10. + paid_duration);
     assert_eq!(solution.statistic.cost, objective_cost);

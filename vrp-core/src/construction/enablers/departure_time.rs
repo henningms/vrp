@@ -31,29 +31,59 @@ pub(crate) fn get_advanced_departure(
     let new_departure_time = try_advance_departure_time(route_ctx, transport, consider_whole_tour)?;
     let route = route_ctx.route();
 
-    let is_accepted = if transport.has_reserved_times(&route.actor) {
+    if transport.has_reserved_times(&route.actor) {
         // the advance is computed from the waiting of the current schedule, but a later start can move a reserved time
         // into the tour or out of it, so the start moves only when the tour, re-timed from it, is on time and shorter
-        is_shorter_on_time_when_leaving_at(route, activity, transport, new_departure_time)
-    } else {
-        // the clamp's backward bound holds only up to rounding, and a ferry's arrival lookup can be optimistic, so
-        // under offsets the start moves only when the whole tour, re-timed from it, is still on time
-        !transport.has_duration_offsets() || is_on_time_when_leaving_at(route, activity, transport, new_departure_time)
-    };
+        return get_shorter_on_time_departure(route, activity, transport, new_departure_time);
+    }
+
+    // the clamp's backward bound holds only up to rounding, and a ferry's arrival lookup can be optimistic, so under
+    // offsets the start moves only when the whole tour, re-timed from it, is still on time
+    let is_accepted =
+        !transport.has_duration_offsets() || is_on_time_when_leaving_at(route, activity, transport, new_departure_time);
 
     is_accepted.then_some(new_departure_time)
 }
 
-fn is_shorter_on_time_when_leaving_at(
+/// How many times [get_shorter_on_time_departure] halves the interval: a day to about a second.
+const MAX_DEPARTURE_BISECTIONS: usize = 17;
+
+/// Returns the candidate departure, or, when the tour re-timed from it is late or no shorter, a later departure than
+/// the current one which is accepted. A reserved time makes the tour late only for some departures, e.g. a break
+/// which falls into the waiting before a job but into the drive to it when leaving later, so the departure is
+/// searched between the current one and the candidate.
+fn get_shorter_on_time_departure(
     route: &Route,
     activity: &dyn ActivityCost,
     transport: &dyn TransportCost,
-    departure: Timestamp,
-) -> bool {
-    let (Some(start), Some(end)) = (route.tour.start(), route.tour.end()) else { return false };
-    let duration = end.schedule.departure - start.schedule.departure;
+    candidate: Timestamp,
+) -> Option<Timestamp> {
+    let (start, end) = route.tour.start().zip(route.tour.end())?;
+    let (current, duration) = (start.schedule.departure, end.schedule.departure - start.schedule.departure);
+    let is_accepted = |departure: Timestamp| {
+        get_end_when_leaving_at(route, activity, transport, departure).is_some_and(|end| end - departure < duration)
+    };
 
-    get_end_when_leaving_at(route, activity, transport, departure).is_some_and(|end| end - departure < duration)
+    if is_accepted(candidate) {
+        return Some(candidate);
+    }
+
+    // a departure on a whole second, as the times of a problem are, keeps the reported schedule and cost exact
+    let (mut accepted, mut rejected) = (current, candidate);
+    for _ in 0..MAX_DEPARTURE_BISECTIONS {
+        let middle = (accepted + (rejected - accepted) / 2.).floor();
+        if middle <= accepted {
+            break;
+        }
+
+        if is_accepted(middle) {
+            accepted = middle;
+        } else {
+            rejected = middle;
+        }
+    }
+
+    (accepted > current).then_some(accepted)
 }
 
 /// Tries to move backward route's departure time.
