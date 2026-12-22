@@ -1,9 +1,9 @@
 use super::*;
-use crate::construction::enablers::DynamicTransportCost;
+use crate::construction::enablers::{DynamicTransportCost, ReservedTimeSpan, ReservedTimesIndex};
 use crate::helpers::models::problem::{clock, rush_hour_offset_profile, test_driver, test_vehicle};
 use crate::helpers::models::solution::test_actor_with_profile;
 use crate::models::Extras;
-use crate::models::common::Profile;
+use crate::models::common::{Profile, TimeSpan, TimeWindow};
 use crate::models::problem::{
     Actor, FerryAwareTransportCost, FerryCrossing, FerryIndex, FerrySailing, MatrixData, StopDurationTransportCost,
     StopDurations, Vehicle, create_matrix_transport_cost,
@@ -361,6 +361,27 @@ fn reports_time_dependent_durations_through_every_wrapper() {
     assert!(wrappers(timestamped).iter().all(|transport| transport.has_time_dependent_durations()));
     assert!(wrappers(offsets).iter().all(|transport| transport.has_time_dependent_durations()));
     assert!(wrappers(plain).iter().all(|transport| !transport.has_time_dependent_durations()));
+}
+
+#[test]
+fn reports_reserved_times_through_every_wrapper() {
+    let (actor, other) = (test_actor_with_profile(0), test_actor_with_profile(0));
+    let plain = create_matrix_transport_cost(vec![MatrixData::new(0, None, vec![1.; 9], vec![1.; 9])]).unwrap();
+    let reserved_times = ReservedTimesIndex::from([(
+        actor.clone(),
+        vec![ReservedTimeSpan { time: TimeSpan::Window(TimeWindow::new(50., 80.)), duration: 30. }],
+    )]);
+    let reserved: Arc<dyn TransportCost> = Arc::new(DynamicTransportCost::new(reserved_times, plain).unwrap());
+    let offsets = Arc::new(DurationOffsets::new(3, vec![(0, vec![0; 9], vec![rush_hour_offset_profile()])]).unwrap());
+    let wrappers: Vec<Arc<dyn TransportCost>> = vec![
+        Arc::new(DurationOffsetTransportCost::new(reserved.clone(), offsets)),
+        Arc::new(FerryAwareTransportCost::new(reserved.clone(), Arc::new(FerryIndex::default()))),
+        Arc::new(StopDurationTransportCost::new(reserved.clone(), Arc::new(StopDurations::new(vec![(1, 30.)])))),
+        Arc::new(DynamicTransportCost::new(Default::default(), reserved).unwrap()),
+    ];
+
+    assert!(wrappers.iter().all(|transport| transport.has_reserved_times(&actor)));
+    assert!(wrappers.iter().all(|transport| !transport.has_reserved_times(&other)));
 }
 
 #[test]

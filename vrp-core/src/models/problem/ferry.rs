@@ -11,7 +11,7 @@ use crate::models::common::{Distance, Duration, Location, Profile, Timestamp};
 use crate::models::solution::Route;
 use std::sync::Arc;
 
-use super::{TransportCost, TravelTime};
+use super::{Actor, TransportCost, TravelTime};
 
 /// Above this many seconds, a road-network duration between two locations is "no road", not
 /// "a very slow road". The routing service represents an unreachable pair as a large finite
@@ -610,6 +610,10 @@ impl TransportCost for FerryAwareTransportCost {
 
     fn has_time_dependent_durations(&self) -> bool {
         self.has_time_dependent_durations
+    }
+
+    fn has_reserved_times(&self, actor: &Actor) -> bool {
+        self.inner.has_reserved_times(actor)
     }
 }
 
