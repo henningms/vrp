@@ -177,6 +177,9 @@ pub(crate) fn optimize_reserved_times_schedule(route: &mut Route, reserved_times
 }
 
 fn avoid_reserved_time_when_driving(route: &mut Route, reserved_times_fn: &ReservedTimesFn) {
+    // the leg from the start is checked from the departure the reserved time was not yet moved before
+    take_back_reserved_time_before_departure(route);
+
     // NOTE assume reserved times has no intersection
     let schedule_shifts = route
         .tour
@@ -196,10 +199,18 @@ fn avoid_reserved_time_when_driving(route: &mut Route, reserved_times_fn: &Reser
     schedule_shifts.into_iter().for_each(|(idx, duration)| {
         route.tour.get_mut(idx).unwrap().schedule.departure += duration;
         if idx == 0 {
-            let before_departure = route.tour.reserved_before_departure() + duration;
-            route.tour.set_reserved_before_departure(before_departure);
+            route.tour.set_reserved_before_departure(duration);
         }
     });
+}
+
+/// Moves the start's departure back before the reserved time which was moved before it, if any.
+pub(crate) fn take_back_reserved_time_before_departure(route: &mut Route) {
+    let reserved = route.tour.reserved_before_departure();
+    if reserved > 0. {
+        route.tour.get_mut(0).unwrap().schedule.departure -= reserved;
+        route.tour.set_reserved_before_departure(0.);
+    }
 }
 
 fn reduce_waiting_by_reserved_time(_route: &mut Route, _reserved_times_fn: &ReservedTimesFn) {

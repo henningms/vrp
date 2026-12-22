@@ -1,4 +1,4 @@
-use crate::construction::enablers::update_route_departure_slack;
+use crate::construction::enablers::{take_back_reserved_time_before_departure, update_route_departure_slack};
 use crate::construction::heuristics::{ActivityContext, RouteContext, RouteState};
 use crate::models::OP_START_MSG;
 use crate::models::common::{Cost, Distance, Duration, Location, Schedule, Timestamp};
@@ -38,6 +38,7 @@ impl ScheduleStateAccess for RouteState {
 
 /// Updates route schedule data.
 pub fn update_route_schedule(route_ctx: &mut RouteContext, activity: &dyn ActivityCost, transport: &dyn TransportCost) {
+    take_back_reserved_time_before_departure(route_ctx.route_mut());
     update_schedules(route_ctx, activity, transport);
     update_states(route_ctx, activity, transport);
     update_statistics(route_ctx, transport);
@@ -51,6 +52,7 @@ pub fn update_route_departure(
     transport: &dyn TransportCost,
     new_departure_time: Timestamp,
 ) {
+    route_ctx.route_mut().tour.set_reserved_before_departure(0.);
     let start = route_ctx.route_mut().tour.get_mut(0).unwrap();
     start.schedule.departure = new_departure_time;
 
